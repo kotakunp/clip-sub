@@ -25,6 +25,8 @@ Run `python bootstrap.py` once to set all of that up automatically.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import signal
 import json
 import math
 import mimetypes
@@ -86,7 +88,16 @@ MIME_TYPES = {
     ".flac": "audio/flac", ".m4a": "audio/mp4", ".aac": "audio/aac", ".opus": "audio/ogg",
 }
 MAX_SECONDS = int(os.getenv("CLIP_MAX_SECONDS", "3600"))
-MAX_UPLOAD = 4 * 1024 ** 3  # 4 GiB
+MAX_UPLOAD = int(os.getenv("CLIP_MAX_UPLOAD_MB", "4096")) * 1024**2
+MAX_TOTAL = int(os.getenv("CLIP_DISK_MB", "8192")) * 1024**2
+MAX_PREVIEW = int(os.getenv("CLIP_PREVIEW_MB", "1024")) * 1024**2
+MAX_JOBS = int(os.getenv("CLIP_MAX_JOBS", "8"))
+RETENTION = int(os.getenv("CLIP_RETENTION_SECONDS", "3600"))
+# One worker. Leave room for its PCM, preview, transcript and mux overhead.
+SCRATCH = (MAX_SECONDS + 1) * 64000 + MAX_PREVIEW + 64 * 1024**2
+RESERVED = {}
+CURRENT = threading.local()
+STOP = threading.Event()
 
 # Settings filled from the command line in main().
 LANG = "auto"
@@ -111,13 +122,76 @@ class PipelineError(Exception):
 # Job store
 # ---------------------------------------------------------------------------------------------------------------
 
+def reserve(size: int) -> str | None:
+    """Reserve space before accepting any bytes, including simultaneous uploads."""
+    with JOBS_LOCK:
+        active = len(RESERVED) + sum(j["status"] not in ("done", "error") for j in JOBS.values())
+        used = sum(RESERVED.values()) + sum(j["size"] for j in JOBS.values())
+        if (active >= MAX_JOBS or used + size + SCRATCH > MAX_TOTAL
+                or shutil.disk_usage(WORK).free < sum(RESERVED.values()) + size + SCRATCH):
+            return None
+        jid = secrets.token_hex(16)
+        RESERVED[jid] = size
+        return jid
+
+
+def discard(jid, *, expired_before=None):
+    with JOBS_LOCK:
+        job = JOBS.get(jid)
+        if job is None:
+            return False
+        if expired_before is not None and (job["busy"] or job["readers"] or job["touched"] > expired_before
+                                           or job["status"] not in ("done", "error", "select")):
+            return False
+        job["cancel"].set()
+        if job["busy"] or job["readers"]:
+            return True
+        JOBS.pop(jid)
+    shutil.rmtree(job["dir"], ignore_errors=True)
+    return True
+
+
+def expire():
+    with JOBS_LOCK:
+        ids = list(JOBS)
+    for jid in ids:
+        discard(jid, expired_before=time.time() - RETENTION)
+
+
+def janitor():
+    while not STOP.wait(min(30, RETENTION)):
+        expire()
+
+
+@contextlib.contextmanager
+def media(jid):
+    with JOBS_LOCK:
+        job = JOBS.get(jid)
+        if job and not job["cancel"].is_set() and job["status"] == "done":
+            job["readers"] += 1
+            target = job["playback"] or job["input"]
+        else:
+            target = None
+    try:
+        yield target
+    finally:
+        if target:
+            with JOBS_LOCK:
+                job["readers"] -= 1
+                job["touched"] = time.time()
+            if job["cancel"].is_set():
+                discard(jid)
+
+
 def create_job(jid: str, filename: str, ext: str, dirpath: Path, input_path: Path, **options) -> None:
     job = {
         "id": jid, "filename": filename, "ext": ext, "dir": dirpath, "input": input_path, "playback": None,
         "status": "queued", "stage": "Queued…", "progress": None, "error": None, "result": None,
-        "created": time.time(), "lang": LANG, "hotwords": [], "track": 0, **options,
+        "created": time.time(), "touched": time.time(), "size": input_path.stat().st_size,
+        "busy": False, "readers": 0, "cancel": threading.Event(), "lang": LANG, "hotwords": [], "track": 0, **options,
     }
     with JOBS_LOCK:
+        RESERVED.pop(jid, None)
         JOBS[jid] = job
     QUEUE.put(jid)
 
@@ -132,9 +206,10 @@ def set_job(jid: str, **kw) -> None:
 def snapshot_job(jid: str) -> dict | None:
     with JOBS_LOCK:
         job = JOBS.get(jid)
-        if job is None:
+        if job is None or job["cancel"].is_set():
             return None
-        return {k: v for k, v in job.items() if k not in ("dir", "input", "playback", "probe", "hotwords")}
+        job["touched"] = time.time()
+        return {k: v for k, v in job.items() if k not in ("dir", "input", "playback", "probe", "hotwords", "cancel", "busy", "size", "touched", "readers")}
 
 
 def clean_filename(name: str) -> str:
@@ -153,10 +228,23 @@ def safe_ext(name: str) -> str:
 # ---------------------------------------------------------------------------------------------------------------
 
 def run_cmd(cmd: list[str], timeout: float = 3600, cwd: str | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, cwd=cwd,
-        creationflags=CREATE_NO_WINDOW,
-    )
+    cancel = getattr(CURRENT, "cancel", None)
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                          text=True, encoding="utf-8", errors="replace", cwd=cwd,
+                          creationflags=CREATE_NO_WINDOW) as proc:
+        while True:
+            if STOP.is_set() or (cancel and cancel.is_set()) or time.monotonic() >= deadline:
+                proc.kill()
+                proc.communicate()
+                if STOP.is_set() or (cancel and cancel.is_set()):
+                    raise PipelineError("Cancelled")
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            try:
+                out, err = proc.communicate(timeout=.5)
+                return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+            except subprocess.TimeoutExpired:
+                continue
 
 
 def probe_media(path: Path) -> dict:
@@ -199,8 +287,8 @@ def make_preview(input_path: Path, output: Path, video: dict | None, track: int)
         cmd += ["-map", f"0:{video['index']}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
                 "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p"]
     cmd += ["-map", f"0:a:{track}", "-af", "aresample=async=1:first_pts=0", "-c:a", "aac",
-            "-b:a", "128k", "-t", str(MAX_SECONDS + 1), "-movflags", "+faststart", str(output)]
-    if run_cmd(cmd).returncode or not output.exists() or not output.stat().st_size:
+            "-b:a", "128k", "-t", str(MAX_SECONDS + 1), "-fs", str(MAX_PREVIEW), "-movflags", "+faststart", str(output)]
+    if run_cmd(cmd).returncode or not output.exists() or not 0 < output.stat().st_size < MAX_PREVIEW:
         output.unlink(missing_ok=True)
         raise PipelineError("Could not prepare a preview of the selected audio track.")
 
@@ -252,7 +340,8 @@ def diarize(samples, threshold: float, progress_cb=None) -> list[tuple[float, fl
     def cb(done: int, total: int) -> int:
         if progress_cb is not None:
             progress_cb(float(done) / float(total) if total else 0.0)
-        return 0
+        event = getattr(CURRENT, "cancel", None)
+        return int(STOP.is_set() or (event is not None and event.is_set()))
 
     res = _DIARIZER.process(samples, cb)
     return [(float(r.start), float(r.end), r.speaker) for r in res.sort_by_start_time()]
@@ -366,6 +455,29 @@ def build_turns(lines: list[dict], diar: list[tuple[float, float, int]], gap_bre
 def process_job(jid: str) -> None:
     with JOBS_LOCK:
         job = JOBS.get(jid)
+        if not job or job["cancel"].is_set():
+            return
+        job["busy"] = True
+        CURRENT.cancel = job["cancel"]
+    try:
+        _process_job(jid)
+    finally:
+        del CURRENT.cancel
+        root = job["dir"]
+        for name in ("audio.f32", "transcript.json"):
+            with contextlib.suppress(OSError):
+                (root / name).unlink(missing_ok=True)
+        with JOBS_LOCK:
+            job["size"] = sum(p.stat().st_size for p in root.iterdir() if p.is_file())
+            job["touched"] = time.time()
+            job["busy"] = False
+        if job["cancel"].is_set():
+            discard(jid)
+
+
+def _process_job(jid: str) -> None:
+    with JOBS_LOCK:
+        job = JOBS.get(jid)
         if job is None:
             return
         input_path: Path = job["input"]
@@ -421,7 +533,6 @@ def process_job(jid: str) -> None:
             warnings.append("Speaker-detection models are missing from models/diarization/. "
                             "Showing the transcript without speaker labels.")
         del samples
-        pcm.unlink(missing_ok=True)
 
         merged = build_turns(asr.get("lines") or [], diar, GAP_BREAK)
         turns, speakers = merged["turns"], merged["speakers"]
@@ -458,8 +569,11 @@ def process_job(jid: str) -> None:
 
 
 def worker_loop() -> None:
-    while True:
-        jid = QUEUE.get()
+    while not STOP.is_set():
+        try:
+            jid = QUEUE.get(timeout=.5)
+        except queue.Empty:
+            continue
         try:
             process_job(jid)
         except Exception as e:  # noqa: BLE001 - the worker must never die
@@ -476,6 +590,7 @@ def worker_loop() -> None:
 class Handler(BaseHTTPRequestHandler):
     server_version = "SquadTranscript/1.0"
     protocol_version = "HTTP/1.1"
+    timeout = 60
 
     def log_message(self, fmt, *args):  # silence per-request console noise (uploads poll every 300 ms)
         pass
@@ -566,7 +681,7 @@ class Handler(BaseHTTPRequestHandler):
                 langs = sorted(p.stem for p in MODELS.glob("*.tzf")
                                if len(p.stem) <= 3 and p.stem.isalpha()) if MODELS.is_dir() else []
                 return self._send_json({
-                    "ok": True,
+                    "ok": True, "retention": RETENTION, "max_upload": MAX_UPLOAD,
                     "engine": EXE.is_file(),
                     "ffmpeg": Path(FFMPEG).is_file() or bool(shutil.which("ffmpeg")),
                     "diarization": DIAR_SEG.is_file() and DIAR_EMB.is_file(),
@@ -582,12 +697,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(snap)
             m = re.fullmatch(r"/media/([a-f0-9]{4,32})", path)
             if m:
-                with JOBS_LOCK:
-                    job = JOBS.get(m.group(1))
-                    target = job.get("playback") or job.get("input") if job else None
-                if target is None or not Path(target).is_file():
-                    return self._send_json({"error": "clip not found"}, 404)
-                return self._serve_range(Path(target))
+                with media(m[1]) as target:
+                    if target is None or not target.is_file():
+                        return self._send_json({"error": "clip not found"}, 404)
+                    return self._serve_range(target)
             return self._send_json({"error": "not found"}, 404)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
@@ -601,19 +714,21 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         m = re.fullmatch(r"/media/([a-f0-9]{4,32})", path)
         if m:
-            with JOBS_LOCK:
-                job = JOBS.get(m.group(1))
-                target = job.get("playback") or job.get("input") if job else None
-            if target is not None and Path(target).is_file():
-                try:
-                    return self._serve_range(Path(target), head_only=True)
-                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                    return
+            with media(m[1]) as target:
+                if target and target.is_file():
+                    return self._serve_range(target, head_only=True)
         self.send_response(404)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
     # -- POST --------------------------------------------------------------------------------------------------
+
+    def do_DELETE(self):
+        match = re.fullmatch(r"/api/clips/([a-f0-9]{4,32})", self.path)
+        self.close_connection = True
+        if match and discard(match[1]):
+            return self._send_json({"deleted": True})
+        return self._send_json({"error": "clip not found"}, 404)
 
     def do_POST(self):
         path = urllib.parse.urlsplit(self.path).path
@@ -666,8 +781,8 @@ class Handler(BaseHTTPRequestHandler):
         if length <= 0:
             return self._send_json({"error": "the upload is empty"}, 400)
         if length > MAX_UPLOAD:
-            self._drain_body()
-            return self._send_json({"error": "file is too large (limit 4 GB)"}, 413)
+            self.close_connection = True
+            return self._send_json({"error": f"File exceeds {MAX_UPLOAD // 1024**2} MiB"}, 413)
         lang = self.headers.get("X-Language") or LANG
         hotwords = [w.strip() for w in urllib.parse.unquote(self.headers.get("X-Hotwords", "")).split(",") if w.strip()]
         if (lang != LANG and lang not in ("auto", "en", "mn")) or len(hotwords) > 32 or any(len(w)>80 or "\x00" in w for w in hotwords):
@@ -675,40 +790,43 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"error": "Invalid language or hotwords (32 phrases, 80 characters each)."}, 400)
         filename = clean_filename(urllib.parse.unquote(self.headers.get("X-Filename") or "clip"))
         ext = safe_ext(filename)
-        jid = secrets.token_hex(6)
+        return self._store(filename, ext, length, lang=lang, hotwords=hotwords,
+                           track=None if self.headers.get("X-Choose-Track") == "1" else 0)
+
+    def _store(self, filename, ext, length, demo=False, **options):
+        expire()
+        jid = reserve(length)
+        if not jid:
+            self.close_connection = True
+            return self._send_json({"error": "Queue or storage full. Delete a clip or retry later."}, 429)
         dirpath = WORK / jid
-        dirpath.mkdir(parents=True, exist_ok=True)
-        input_path = dirpath / f"input{ext}"
-        remaining = length
         try:
-            with open(input_path, "wb") as out:
-                while remaining > 0:
-                    chunk = self.rfile.read(min(1 << 20, remaining))
-                    if not chunk:
-                        raise ConnectionError("upload ended before all bytes arrived")
-                    out.write(chunk)
-                    remaining -= len(chunk)
-        except Exception as e:  # noqa: BLE001
+            dirpath.mkdir()
+            path = dirpath / f"input{ext}"
+            if demo:
+                shutil.copyfile(DEMO, path)
+            else:
+                with path.open("xb") as out:
+                    while length:
+                        chunk = self.rfile.read(min(1 << 20, length))
+                        if not chunk:
+                            raise ConnectionError("upload interrupted")
+                        out.write(chunk)
+                        length -= len(chunk)
+            create_job(jid, filename, ext, dirpath, path, **options)
+        except Exception:
+            with JOBS_LOCK:
+                RESERVED.pop(jid, None)
             shutil.rmtree(dirpath, ignore_errors=True)
             self.close_connection = True
-            return self._send_json({"error": f"Upload failed: {e}"}, 400)
-        create_job(jid, filename, ext, dirpath, input_path, lang=lang, hotwords=hotwords,
-                   track=None if self.headers.get("X-Choose-Track") == "1" else 0)
+            return self._send_json({"error": "Upload failed or was interrupted."}, 400)
         return self._send_json({"id": jid})
 
     def _handle_demo(self) -> None:
         self._drain_body()
         if not DEMO.is_file():
             return self._send_json({"error": "demo clip not found (demo/gaming-clip-demo.mp4)"}, 404)
-        jid = secrets.token_hex(6)
-        dirpath = WORK / jid
-        dirpath.mkdir(parents=True, exist_ok=True)
-        filename = DEMO.name
-        ext = safe_ext(filename)
-        input_path = dirpath / f"input{ext}"
-        shutil.copyfile(DEMO, input_path)
-        create_job(jid, filename, ext, dirpath, input_path)
-        return self._send_json({"id": jid})
+        return self._store(DEMO.name, DEMO.suffix, DEMO.stat().st_size, demo=True)
 
 
 def _have_sherpa() -> bool:
@@ -745,6 +863,10 @@ def main() -> int:
     args = ap.parse_args()
     LANG, THRESHOLD, GAP_BREAK, THREADS, HOST, PORT = args.lang, args.threshold, args.gap, args.threads, args.host, args.port
 
+    if not (math.isfinite(GAP_BREAK) and GAP_BREAK >= 0 and 0 < THRESHOLD <= 1 and THREADS > 0):
+        ap.error("invalid gap, threshold or thread count")
+    if min(MAX_JOBS, MAX_SECONDS, MAX_UPLOAD, MAX_PREVIEW, RETENTION) <= 0 or MAX_TOTAL <= SCRATCH:
+        ap.error("invalid resource limits or insufficient CLIP_DISK_MB for one worker")
     try:
         server = ThreadingHTTPServer((HOST, PORT), Handler)
     except OSError as e:
@@ -772,13 +894,19 @@ def main() -> int:
     print("Press Ctrl+C to stop.", flush=True)
 
     with server, workspace(WORK_ROOT) as WORK:
-        threading.Thread(target=worker_loop, name="worker", daemon=True).start()
+        worker = threading.Thread(target=worker_loop, name="worker", daemon=True)
+        worker.start()
+        threading.Thread(target=janitor, name="expiry", daemon=True).start()
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
         if not args.no_browser:
             threading.Timer(0.5, lambda: webbrowser.open(url)).start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             print("\nStopped.", flush=True)
+        finally:
+            STOP.set()
+            worker.join(timeout=5)
     return 0
 
 

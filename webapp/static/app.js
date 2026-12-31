@@ -15,6 +15,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const state = {
   phase: 'idle',
   jobId: null,
+  upload: null,
   pollToken: 0,
   result: null,
   names: {},          // speaker index -> current display name
@@ -89,6 +90,7 @@ function setPhase(phase) {
   $('#statusSection').hidden = phase !== 'working';
   $('#errorSection').hidden = phase !== 'error';
   $('#resultSection').hidden = phase !== 'result';
+  $('#newClipBtn').textContent = phase === 'working' ? 'Cancel clip' : 'Delete & start over';
   $('#newClipBtn').hidden = phase === 'idle';
   $('.follow-toggle').hidden = phase !== 'result';
 }
@@ -110,7 +112,6 @@ function showError(message) {
   stopPlayback();
   $('#errorText').textContent = message || 'Something went wrong.';
   state.pollToken++;
-  state.jobId = null;
   setPhase('error');
 }
 
@@ -121,6 +122,9 @@ function showError(message) {
 function uploadFile(file, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    state.upload = xhr;
+    xhr.onabort = () => reject(new Error('Upload cancelled'));
+    xhr.onloadend = () => { if (state.upload === xhr) state.upload = null; };
     xhr.open('POST', '/api/clips');
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
@@ -139,9 +143,19 @@ function uploadFile(file, onProgress) {
   });
 }
 
+async function deleteClip(id) {
+  if (!id) return;
+  try {
+    const res = await fetch('/api/clips/' + encodeURIComponent(id), {method:'DELETE'});
+    if (!res.ok && res.status !== 404) throw new Error();
+  } catch { toast('Could not confirm deletion. The server will expire inactive clips.'); }
+}
+
 function startClip() {
   // invalidate any in-flight upload/poll from the previous clip
   state.pollToken++;
+  if (state.upload) state.upload.abort();
+  deleteClip(state.jobId);
   $('#tracks').hidden = true;
   state.jobId = null;
   stopPlayback();
@@ -167,7 +181,7 @@ async function handleFiles(files) {
       if (token !== state.pollToken) return;
       showStatus('Uploading…', `${file.name} — ${Math.round(frac * 100)}%`, frac);
     });
-    if (token !== state.pollToken) return;
+    if (token !== state.pollToken) return deleteClip(id);
     state.jobId = id;
     await pollJob(id, token);
   } catch (e) {
@@ -183,6 +197,7 @@ async function handleDemo() {
     const res = await fetch('/api/demo', { method: 'POST' });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body.error || `Request failed (HTTP ${res.status})`);
+    if (token !== state.pollToken) return deleteClip(body.id);
     state.jobId = body.id;
     await pollJob(body.id, token);
   } catch (e) {
@@ -816,18 +831,12 @@ function init() {
 
   $('#discardEdit').onclick = () => $('#editor').close();
   $('#demoBtn').addEventListener('click', handleDemo);
-  $('#newClipBtn').addEventListener('click', () => {
-    state.pollToken++;
-    state.jobId = null;
-    stopPlayback();
-    state.player = null;
-    state.result = null;
+  function resetClip() {
+    startClip();
     setPhase('idle');
-  });
-  $('#errorRetry').addEventListener('click', () => {
-    state.pollToken++;
-    setPhase('idle');
-  });
+  }
+  $('#newClipBtn').addEventListener('click', resetClip);
+  $('#errorRetry').addEventListener('click', resetClip);
   $('#follow').addEventListener('change', (e) => {
     state.follow = e.target.checked;
     if (state.follow && state.activeTurn >= 0) scrollTurnIntoView(state.activeTurn);
@@ -875,6 +884,7 @@ async function checkHealth() {
   const note = $('#engineNote');
   try {
     const h = await (await fetch('/api/health', { cache: 'no-store' })).json();
+    $('#retention').textContent = 'Inactive clips expire after ' + Math.ceil(h.retention / 60) + ' min. Replacing a clip deletes it.';
     const problems = [];
     if (!h.engine) problems.push('recognizer binary missing — run "cargo build --release"');
     if (!h.ffmpeg) problems.push('ffmpeg not found on PATH');
