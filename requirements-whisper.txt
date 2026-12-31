@@ -1,0 +1,7 @@
+# Optional Mongolian Whisper backend (CLIP_ASR_BACKEND=whisper).
+# CPU-only torch keeps the Linux/aarch64 image small; the +cpu wheel comes from the index below.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.16.0+cpu ; sys_platform == "linux"
+torch==2.16.0 ; sys_platform == "darwin"
+torch==2.16.0 ; sys_platform == "win32"
+transformers==5.27.1

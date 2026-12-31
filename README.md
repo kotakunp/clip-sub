@@ -53,6 +53,8 @@ Run `python bootstrap.py` (see [Quick start on any machine](#quick-start-on-any-
 
 ```powershell
 python -m pip install -r requirements.txt                # speaker detection (sherpa-onnx brings numpy)
+# optional: larger Mongolian Whisper backend (CLIP_ASR_BACKEND=whisper)
+python -m pip install -r requirements-whisper.txt
 cargo build --release                                   # or copy bin\win-x64\tinyasr-mn.exe to target\release\
 # models/ is already in the repo; bootstrap.py re-downloads anything that is missing
 ```

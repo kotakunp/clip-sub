@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import importlib.util
 import signal
 import json
 import math
@@ -61,6 +62,9 @@ EXE = runtime.engine()
 HEALTH = {}
 # Read once and do not pass deployment credentials to child processes.
 PASSWORD = os.environ.pop("CLIP_PASSWORD", "")
+# "tinyasr" (fast, tiny) or "whisper" (larger Mongolian Whisper fine-tune via transformers).
+ASR_BACKEND = (os.environ.get("CLIP_ASR_BACKEND") or "tinyasr").strip().lower()
+WHISPER_MODEL = os.environ.get("CLIP_WHISPER_MODEL") or "Blgn94/whisper-large-v3-turbo-mn-lora"
 MEDIA_INPUT = ["-protocol_whitelist", "file,pipe", "-format_whitelist",
                "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts,asf,flv,mp3,wav,flac,ogg,aac,opus,aiff,ac3,ape,wv,caf,amr"]
 DIAR_DIR = MODELS / "diarization"
@@ -117,6 +121,13 @@ JOBS_LOCK = threading.Lock()
 QUEUE: "queue.Queue[str]" = queue.Queue()
 _DIARIZER = None
 _DIARIZER_THRESHOLD = None
+_WHISPER_PIPE = None
+_WHISPER_LOCK = threading.Lock()
+WHISPER_WINDOW = 28.0  # seconds of audio per Whisper pass (below Whisper's 30 s training length)
+WHISPER_HOP = 24.0     # step between passes; the 4 s overlap is stitched by matching words
+# Default large-v3 alignment heads, used when a fine-tune's generation_config omits them.
+WHISPER_LARGE_V3_HEADS = [[7, 0], [10, 17], [12, 18], [13, 12], [16, 1],
+                          [17, 14], [19, 11], [21, 4], [24, 1], [25, 6]]
 
 
 class PipelineError(Exception):
@@ -298,7 +309,7 @@ def make_preview(input_path: Path, output: Path, video: dict | None, track: int)
         raise PipelineError("Could not prepare a preview of the selected audio track.")
 
 
-def transcribe(input_path: Path, json_path: Path, lang: str, hotwords=()) -> dict:
+def _transcribe_tinyasr(input_path: Path, json_path: Path, lang: str, hotwords=()) -> dict:
     """Run tinyasr-mn once on the file and return its JSON transcript (lines + word timings)."""
     if not EXE.is_file():
         raise PipelineError("The recognizer binary is missing. Build it once with 'cargo build --release' in the project folder.")
@@ -322,6 +333,141 @@ def transcribe(input_path: Path, json_path: Path, lang: str, hotwords=()) -> dic
         return json.loads(json_path.read_text(encoding="utf-8"))
     except Exception as e:
         raise PipelineError(f"Could not read the transcription result: {e}")
+
+
+def _whisper_available() -> bool:
+    return (importlib.util.find_spec("transformers") is not None and
+            importlib.util.find_spec("torch") is not None)
+
+
+def _whisper_pipe():
+    """Lazily load the configured Hugging Face Whisper model (cached for the process)."""
+    global _WHISPER_PIPE
+    if _WHISPER_PIPE is not None:
+        return _WHISPER_PIPE
+    with _WHISPER_LOCK:
+        if _WHISPER_PIPE is not None:
+            return _WHISPER_PIPE
+        try:
+            import torch
+            from transformers import pipeline
+        except ImportError as e:
+            raise PipelineError("The Whisper backend is not installed. Run 'pip install -r requirements-whisper.txt' "
+                                "or switch CLIP_ASR_BACKEND back to tinyasr.") from e
+        torch.set_num_threads(max(1, THREADS))
+        try:
+            pipe = pipeline("automatic-speech-recognition", model=WHISPER_MODEL, dtype=torch.float32)
+            gen = pipe.model.generation_config
+            if not getattr(gen, "alignment_heads", None):
+                cfg = pipe.model.config
+                if getattr(cfg, "d_model", 0) == 1280 and getattr(cfg, "decoder_layers", 0) == 32:
+                    gen.alignment_heads = WHISPER_LARGE_V3_HEADS
+            _WHISPER_PIPE = pipe
+        except Exception as e:
+            raise PipelineError(f"Could not load the Whisper model '{WHISPER_MODEL}': {e}") from e
+    return _WHISPER_PIPE
+
+
+_WORD_PUNCT = ",.!?;:%)]}»”’…"
+
+
+def _merge_overlap_words(kept: list[dict], new: list[dict]) -> list[dict]:
+    """Drop words at the start of `new` that repeat the end of `kept` (from a window overlap)."""
+    if not kept or not new:
+        return kept + new
+    norm_a = [re.sub(r"\W+", "", w["text"].lower(), flags=re.UNICODE) for w in kept[-24:]]
+    norm_b = [re.sub(r"\W+", "", w["text"].lower(), flags=re.UNICODE) for w in new[:24]]
+    best = 0
+    for size in range(min(len(norm_a), len(norm_b), 20), 0, -1):
+        if norm_a[-size:] == norm_b[:size]:
+            best = size
+            break
+    if best == 0 and norm_a and norm_b and len(norm_b[0]) >= 3 and norm_a[-1].endswith(norm_b[0]):
+        return kept + new[1:]  # the window cut a word in half
+    return kept + new[best:]
+
+
+def _whisper_transcript(pipe, samples, filename: str, lang: str, hotwords=()) -> dict:
+    import numpy as np
+    total = len(samples) / 16000.0
+    generate_kwargs = {}
+    if hotwords:
+        try:
+            import torch
+            tokenizer = getattr(pipe, "tokenizer", None)
+            if tokenizer is not None and hasattr(tokenizer, "get_prompt_ids"):
+                ids = tokenizer.get_prompt_ids(" ".join(hotwords))
+                device = getattr(pipe, "device", None)
+                generate_kwargs["prompt_ids"] = torch.as_tensor(
+                    ids, dtype=torch.long, device=device if isinstance(device, torch.device) else None)
+        except Exception:
+            generate_kwargs.pop("prompt_ids", None)
+    words: list[dict] = []
+    pos = 0.0
+    cancel = getattr(CURRENT, "cancel", None)
+    while pos < total:
+        if STOP.is_set() or (cancel and cancel.is_set()):
+            raise PipelineError("Cancelled")
+        end = min(total, pos + WHISPER_WINDOW)
+        audio = np.asarray(samples[int(pos * 16000):int(end * 16000)], dtype=np.float32)
+        kwargs = {"return_timestamps": "word"}
+        if generate_kwargs:
+            kwargs["generate_kwargs"] = generate_kwargs
+        try:
+            out = pipe(audio, **kwargs)
+        except Exception as e:
+            raise PipelineError(f"Whisper transcription failed: {e}") from e
+        new_words: list[dict] = []
+        for chunk in out.get("chunks") or []:
+            core = str(chunk.get("text", "")).strip()
+            if not core:
+                continue
+            ts = chunk.get("timestamp") or (None, None)
+            start = max(pos, pos + float(ts[0] if ts[0] is not None else 0.0))
+            finish = pos + float(ts[1] if ts[1] is not None else (ts[0] if ts[0] is not None else 0.0))
+            if finish < start:
+                finish = start
+            if end < total and start >= pos + WHISPER_HOP:
+                continue  # overlap tail; the next window transcribes this speech with fresh context
+            new_words.append({"text": core, "start": round(start, 3), "end": round(finish, 3),
+                              "join": core[0] in _WORD_PUNCT})
+        words = _merge_overlap_words(words, new_words)
+        if end >= total:
+            break
+        pos += WHISPER_HOP
+    if not words:
+        raise PipelineError("No speech was recognized in this clip (it may be silent, music only, or unclear).")
+    lines = [{"start": words[0]["start"], "end": words[-1]["end"],
+              "text": " ".join(w["text"] for w in words), "words": words}]
+    return {"file": filename, "lang": lang, "duration": round(total, 2), "lines": lines}
+
+
+def transcribe_whisper(samples, filename: str, lang: str, hotwords=()) -> dict:
+    if not _whisper_available():
+        raise PipelineError("The Whisper backend is not installed. Run 'pip install -r requirements-whisper.txt' "
+                            "or switch CLIP_ASR_BACKEND back to tinyasr.")
+    pipe = _whisper_pipe()
+    return _whisper_transcript(pipe, samples, filename, lang, hotwords)
+
+
+def transcribe(input_path: Path, json_path: Path, lang: str, hotwords=(), samples=None) -> dict:
+    """Transcribe with TinyASR, optionally routing Mongolian audio to the larger Whisper model."""
+    if ASR_BACKEND == "whisper":
+        if samples is None:
+            import numpy as np
+            samples = np.memmap(input_path, dtype="<f4", mode="r")
+        if lang == "mn":
+            return transcribe_whisper(samples, input_path.name, "mn", hotwords)
+        if lang == "auto":
+            try:
+                tiny = _transcribe_tinyasr(input_path, json_path, lang, hotwords)
+            except PipelineError:
+                # TinyASR may give up on hard audio; let Whisper try Mongolian.
+                return transcribe_whisper(samples, input_path.name, "mn", hotwords)
+            if str(tiny.get("lang") or "").lower() == "mn":
+                return transcribe_whisper(samples, input_path.name, "mn", hotwords)
+            return tiny
+    return _transcribe_tinyasr(input_path, json_path, lang, hotwords)
 
 
 def diarize(samples, threshold: float, progress_cb=None) -> list[tuple[float, float, int]]:
@@ -522,7 +668,7 @@ def _process_job(jid: str) -> None:
             make_preview(input_path, playback, video, track)
         set_job(jid, playback=playback)
         set_job(jid, stage="Transcribing…", progress=None)
-        asr = transcribe(pcm, dirpath / "transcript.json", job["lang"], job["hotwords"])
+        asr = transcribe(pcm, dirpath / "transcript.json", job["lang"], job["hotwords"], samples=samples)
 
         diar: list[tuple[float, float, int]] = []
         warnings: list[str] = []
@@ -873,10 +1019,15 @@ def readiness():
     ffmpeg = runtime.runnable(FFMPEG) and runtime.runnable(FFPROBE)
     models = bool(langs and (MODELS / "silero_vad.onnx").is_file() and
                   ((MODELS / "tinylid.bin").is_file() if LANG == "auto" else LANG in langs))
-    return {"hosted": HOST not in ("127.0.0.1", "localhost", "::1"), "ok": engine and ffmpeg and numpy_ok and models, "engine": engine, "ffmpeg": ffmpeg,
-            "numpy": numpy_ok, "models": models, "languages": langs, "demo": DEMO.is_file(),
-            "retention": RETENTION, "max_upload": MAX_UPLOAD, "sherpa_onnx": _have_sherpa(),
-            "diarization": DIAR_SEG.is_file() and DIAR_EMB.is_file()}
+    whisper_ok = _whisper_available()
+    backend_ok = whisper_ok if ASR_BACKEND == "whisper" else True
+    return {"hosted": HOST not in ("127.0.0.1", "localhost", "::1"),
+            "ok": engine and ffmpeg and numpy_ok and models and backend_ok,
+            "engine": engine, "ffmpeg": ffmpeg, "numpy": numpy_ok, "models": models, "languages": langs,
+            "asr": ASR_BACKEND, "whisper": whisper_ok,
+            "whisper_model": WHISPER_MODEL if ASR_BACKEND == "whisper" else None,
+            "demo": DEMO.is_file(), "retention": RETENTION, "max_upload": MAX_UPLOAD,
+            "sherpa_onnx": _have_sherpa(), "diarization": DIAR_SEG.is_file() and DIAR_EMB.is_file()}
 
 
 def _have_sherpa() -> bool:
@@ -913,6 +1064,8 @@ def main() -> int:
     args = ap.parse_args()
     LANG, THRESHOLD, GAP_BREAK, THREADS, HOST, PORT = args.lang, args.threshold, args.gap, args.threads, args.host, args.port
 
+    if ASR_BACKEND not in ("tinyasr", "whisper"):
+        ap.error("CLIP_ASR_BACKEND must be 'tinyasr' or 'whisper'")
     if HOST not in ("127.0.0.1", "localhost", "::1") and not PASSWORD:
         ap.error("Set CLIP_PASSWORD before binding outside localhost")
     if not (math.isfinite(GAP_BREAK) and GAP_BREAK >= 0 and 0 < THRESHOLD <= 1 and THREADS > 0):
@@ -936,6 +1089,8 @@ def main() -> int:
     print("Squad Transcript — local gaming clip transcriber", flush=True)
     print(f"  page        : {url}", flush=True)
     print(f"  recognizer  : {EXE if HEALTH['engine'] else 'MISSING - run: python bootstrap.py'}", flush=True)
+    if ASR_BACKEND == "whisper":
+        print(f"  Mongolian   : Whisper {WHISPER_MODEL} (TinyASR for English/auto-detect)", flush=True)
     print(f"  language    : {LANG}" + (f" (candidates: {', '.join(langs) or 'none'})" if LANG == "auto" else ""), flush=True)
     if diar_ok:
         print("  speakers    : sherpa-onnx diarization ready", flush=True)

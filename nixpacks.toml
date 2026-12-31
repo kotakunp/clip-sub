@@ -14,23 +14,29 @@ CLIP_DISK_MB = "4096"
 CLIP_MAX_JOBS = "4"
 CLIP_RETENTION_SECONDS = "1800"
 CLIP_THREADS = "4"
+CLIP_ASR_BACKEND = "whisper"
+CLIP_WHISPER_MODEL = "Blgn94/whisper-large-v3-turbo-mn-lora"
+HF_HOME = "/opt/hf"
 
 [phases.setup]
 nixPkgs = []
 nixLibs = []
 aptPkgs = []
-onlyIncludeFiles = ["requirements.txt"]
+onlyIncludeFiles = ["requirements.txt", "requirements-whisper.txt"]
 cmds = ["apt-get update && apt-get install -y --no-install-recommends python3-venv ffmpeg libgomp1 ca-certificates"]
 
 [phases.install]
-onlyIncludeFiles = ["requirements.txt"]
-cmds = ["python3 -m venv /opt/venv", "/opt/venv/bin/pip install --no-cache-dir --only-binary=:all: -r requirements.txt"]
+onlyIncludeFiles = ["requirements.txt", "requirements-whisper.txt"]
+cmds = ["python3 -m venv /opt/venv", "/opt/venv/bin/pip install --no-cache-dir --only-binary=:all: -r requirements.txt -r requirements-whisper.txt"]
 cacheDirectories = []
-paths = ["/opt/venv/bin"]
+paths = ["/opt/venv/bin", "/opt/venv/lib"]
 
 [phases.build]
-onlyIncludeFiles = ["src", "tinyasr", "Cargo.toml", "Cargo.lock"]
-cmds = ["cargo build --release --locked"]
+onlyIncludeFiles = ["src", "tinyasr", "Cargo.toml", "Cargo.lock", "webapp/fetch_whisper.py"]
+cmds = [
+  "cargo build --release --locked",
+  "HF_HOME=/opt/hf /opt/venv/bin/python webapp/fetch_whisper.py && chmod -R a+rwX /opt/hf",
+]
 
 [start]
 user = "clip"
