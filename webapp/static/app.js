@@ -334,7 +334,8 @@ function renderLegend() {
     chip.className = 'legend-chip';
     chip.dataset.spk = s.index;
     chip.style.setProperty('--spk', state.colors[s.index]);
-    chip.title = 'Click to mute / unmute this speaker in the transcript';
+    chip.title = 'Dim this speaker in the transcript';
+    chip.setAttribute('aria-pressed', String(state.muted.has(s.index)));
     const dot = document.createElement('span'); dot.className = 'dot';
     const name = document.createElement('span'); name.className = 'lname'; name.textContent = speakerName(s.index);
     const meta = document.createElement('span'); meta.className = 'lmeta';
@@ -418,6 +419,13 @@ function renderTranscript() {
       ws.push({ el: span, start: w.start, end: w.end });
     });
 
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'edit-turn';
+    edit.textContent = 'Edit';
+    edit.setAttribute('aria-label', 'Edit turn ' + (i + 1));
+    edit.onclick = (event) => { event.stopPropagation(); editTurn(i); };
+    head.append(edit);
     main.append(head, text);
     el.append(gutter, main);
     frag.appendChild(el);
@@ -481,7 +489,7 @@ function syncPlayback() {
   let idx = -1;
   for (let i = 0; i < turns.length; i++) {
     const tr = turns[i];
-    if (t >= tr.start - 0.02 && t <= tr.end + 0.35) idx = i;
+    if (t + 1e-6 >= tr.start && t <= tr.end + 0.35) idx = i;
     else if (tr.start > t + 0.02) break;
   }
   if (idx !== state.activeTurn) {
@@ -498,13 +506,9 @@ function syncPlayback() {
   let wordEl = null;
   if (idx >= 0) {
     const ws = state.turnWords[idx] || [];
-    const turn = turns[idx];
-    for (let k = 0; k < ws.length; k++) {
-      const w = ws[k];
-      const a = k === 0 ? turn.start : w.start;
-      const nextStart = k + 1 < ws.length ? ws[k + 1].start : turn.end + 0.35;
-      const b = Math.max(w.end + 0.22, nextStart);
-      if (t >= a - 0.03 && t < b) { wordEl = w.el; break; }
+    // A later onset always wins, including after seeking backwards.
+    for (let k = ws.length - 1; k >= 0; k--) {
+      if (t + 1e-6 >= ws[k].start) { wordEl = ws[k].el; break; }
     }
   }
   if (wordEl !== state.activeWordEl) {
@@ -563,7 +567,7 @@ function buildVtt() {
   const out = ['WEBVTT', ''];
   state.result.turns.forEach((t, i) => {
     const nm = speakerName(t.speaker).replace(/[<>&]/g, '').trim();
-    const txt = t.text.replace(/\s*\n\s*/g, ' ');
+    const txt = escHtml(t.text).replace(/\s*\n\s*/g, ' ');
     out.push(`${fmtVtt(t.start)} --> ${fmtVtt(cueEnd(i))}`);
     out.push(nm ? `<v ${nm}>${txt}` : txt);
     out.push('');
@@ -684,12 +688,78 @@ async function copyText() {
 // Events & init
 // ---------------------------------------------------------------------------------------------------------------
 
+function reviseTurn(result, index, texts, speaker, split, merge) {
+  const original = result.turns[index];
+  const words = original.words.map((word, k) => ({...word, text: texts[k]}));
+  if (merge) words.push(...result.turns[index + 1].words);
+  const groups = split ? [words.slice(0, split), words.slice(split)] : [words];
+  const turns = groups.map(group => ({
+    speaker, words: group, start: group[0].start, end: Math.max(...group.map(w => w.end)),
+    text: group.map((w, k) => (k && !w.join ? ' ' : '') + w.text).join(''),
+  }));
+  result.turns.splice(index, merge ? 2 : 1, ...turns);
+  for (const s of result.speakers) {
+    const own = result.turns.filter(t => t.speaker === s.index);
+    s.words = own.reduce((sum, t) => sum + t.words.length, 0);
+    s.turns = own.length;
+    s.seconds = Number(own.reduce((sum, t) => sum + t.end - t.start, 0).toFixed(2));
+  }
+}
+
+function editTurn(index) {
+  const result = state.result, turn = result.turns[index];
+  if (state.player) state.player.pause();
+  const dialog = $('#editor'), speaker = $('#assignment'), action = $('#grouping');
+  speaker.replaceChildren(new Option('Unknown speaker', ''));
+  for (const s of result.speakers) speaker.add(new Option(speakerName(s.index), s.index));
+  speaker.add(new Option('New speaker', 'new'));
+  speaker.value = turn.speaker ?? '';
+  action.replaceChildren(new Option('Keep turn', '0'));
+  if (index + 1 < result.turns.length) action.add(new Option('Merge next turn into this speaker', 'merge'));
+  const fields = turn.words.map((word, k) => {
+    if (k) action.add(new Option('Split before ' + (k + 1) + ' · ' + word.text, k));
+    const field = document.createElement('input');
+    field.value = word.text;
+    field.required = true;
+    field.pattern = '.*\\S.*';
+    field.maxLength = 100;
+    field.setAttribute('aria-label', 'Word ' + (k + 1));
+    field.size = Math.max(4, Math.min(25, word.text.length + 2));
+    return field;
+  });
+  $('#wordFields').replaceChildren(...fields);
+  $('#editForm').onsubmit = e => {
+    e.preventDefault();
+    if (result !== state.result) return dialog.close();
+    let id = speaker.value === '' ? null : Number(speaker.value);
+    if (speaker.value === 'new') {
+      id = result.speakers.length;
+      result.speakers.push({index:id});
+      state.colors[id] = PALETTE[id % PALETTE.length];
+      state.names[id] = 'Speaker ' + (id + 1);
+    }
+    reviseTurn(result, index, fields.map(f => f.value.trim()), id, Number(action.value) || 0, action.value === 'merge');
+    dialog.close();
+    const scroll = $('#transcript').scrollTop;
+    renderMeta(result);
+    renderLegend();
+    renderTranscript();
+    syncPlayback();
+    $('#transcript').scrollTop = scroll;
+    toast('Transcript updated for all exports');
+  };
+  dialog.showModal();
+}
+
 function onNameInput(e) {
   const inp = e.target.closest('input.spk-name');
   if (!inp) return;
   const spk = Number(inp.dataset.spk);
   state.names[spk] = inp.value.replace(/\s+/g, ' ').trim() || `Speaker ${spk + 1}`;
   autosizeName(inp);
+  document.querySelectorAll('input.spk-name[data-spk="' + spk + '"]').forEach(other => {
+    if (other !== inp) { other.value = speakerName(spk); autosizeName(other); }
+  });
   const chipName = document.querySelector(`.legend-chip[data-spk="${spk}"] .lname`);
   if (chipName) chipName.textContent = state.names[spk];
 }
@@ -744,6 +814,7 @@ function init() {
     handleFiles([files[0]]);
   });
 
+  $('#discardEdit').onclick = () => $('#editor').close();
   $('#demoBtn').addEventListener('click', handleDemo);
   $('#newClipBtn').addEventListener('click', () => {
     state.pollToken++;
@@ -786,6 +857,7 @@ function init() {
     if (state.muted.has(spk)) state.muted.delete(spk); else state.muted.add(spk);
     const off = state.muted.has(spk);
     chip.classList.toggle('off', off);
+    chip.setAttribute('aria-pressed', String(off));
     state.turnEls.forEach((el, i) => {
       if (state.result.turns[i].speaker === spk) el.classList.toggle('muted', off);
     });

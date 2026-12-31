@@ -293,38 +293,30 @@ def build_turns(lines: list[dict], diar: list[tuple[float, float, int]], gap_bre
     if not words:
         return {"turns": [], "speakers": []}
 
-    # 1) speaker per word: largest overlap with a diarization segment, with midpoint / nearest fallbacks
-    for w in words:
-        ws, we = (w["start"], w["end"]) if w["end"] >= w["start"] else (w["end"], w["start"])
-        mid = (ws + we) / 2.0
-        best, best_ov = None, 0.0
-        for ds, de, spk in diar:
-            ov = min(we, de) - max(ws, ds)
-            if ov > best_ov:
-                best_ov, best = ov, spk
+    # Sweep in time order while retaining transcript order and deterministic overlap ties.
+    segments = sorted(diar, key=lambda seg: seg[0])
+    active = []
+    cursor = 0
+    for w in sorted(words, key=lambda w: min(w["start"], w["end"])):
+        ws, we = sorted((w["start"], w["end"]))
+        mid = (ws + we) / 2
+        while cursor < len(segments) and segments[cursor][0] <= we + 1.5:
+            active.append(segments[cursor])
+            cursor += 1
+        active = [seg for seg in active if seg[1] >= ws - 1.5]
+        best, overlap = None, 0.
+        for ds, de, speaker in active:
+            amount = min(we, de) - max(ws, ds)
+            if amount > overlap:
+                best, overlap = speaker, amount
         if best is None:
-            for ds, de, spk in diar:
-                if ds - 0.2 <= mid <= de + 0.2:
-                    best = spk
-                    break
-        if best is None and diar:
-            near = min(diar, key=lambda s: 0.0 if s[0] <= mid <= s[1] else min(abs(mid - s[0]), abs(mid - s[1])))
-            dist = 0.0 if near[0] <= mid <= near[1] else min(abs(mid - near[0]), abs(mid - near[1]))
-            if dist <= 1.5:
-                best = near[2]
+            nearby = [(max(ds - mid, mid - de, 0.), speaker) for ds, de, speaker in active]
+            if nearby:
+                distance = min(d for d, _ in nearby)
+                matches = {speaker for d, speaker in nearby if d <= distance + .01}
+                if distance <= 1.5 and len(matches) == 1:
+                    best = matches.pop()
         w["speaker"] = best
-
-    # 2) fill words that fell in a gap from their neighbours
-    known = [i for i, w in enumerate(words) if w["speaker"] is not None]
-    if known:
-        first, last = known[0], known[-1]
-        for i in range(first - 1, -1, -1):
-            words[i]["speaker"] = words[i + 1]["speaker"]
-        for i in range(first + 1, last + 1):
-            if words[i]["speaker"] is None:
-                words[i]["speaker"] = words[i - 1]["speaker"]
-        for i in range(last + 1, len(words)):
-            words[i]["speaker"] = words[i - 1]["speaker"]
 
     # 3) group words into turns
     turns: list[dict] = []

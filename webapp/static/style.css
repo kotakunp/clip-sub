@@ -392,3 +392,12 @@ main { max-width: 1360px; margin: 0 auto; padding: 26px 26px 60px; }
 .clip-options { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:14px; margin:12px 0 20px; }
 .clip-options label { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--muted); }
 .clip-options input, .clip-options select { color:inherit; background:#101827; border:1px solid #374458; border-radius:7px; padding:8px; max-width:100%; }
+.edit-turn { margin-left:auto; background:transparent; border:0; color:var(--muted); cursor:pointer; padding:4px 8px; }
+.edit-turn:hover { color:white; text-decoration:underline; }
+#editor { width:min(540px,94vw); padding:24px; color:#ecf2ff; background:#111a2a; border:1px solid #374458; border-radius:14px; }
+#editor::backdrop { background:rgba(0,0,0,.7); }
+#editor p { color:var(--muted); font-size:14px; }
+#wordFields { display:flex; gap:6px; flex-wrap:wrap; margin:18px 0; }
+#editor input, #editor select { border:1px solid #384865; background:#0c1320; padding:8px; color:inherit; font:inherit; border-radius:5px; max-width:100%; }
+#editor label { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px; margin:10px 0; }
+#editor .clip-options { margin:20px 0 0; justify-content:flex-end; }

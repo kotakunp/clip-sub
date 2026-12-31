@@ -104,7 +104,7 @@
     <div class="transcript-col">
       <div class="transcript-head">
         <h2>Transcript</h2>
-        <span class="hint">Click a line or word to jump there · click a name to rename · click a speaker chip to mute</span>
+        <span class="hint">Click a line or word to jump there · click a name to rename · click a speaker chip to dim</span>
       </div>
       <div id="transcript" class="transcript"></div>
     </div>
@@ -112,6 +112,19 @@
 
 </main>
 
+<dialog id="editor" aria-labelledby="editTitle">
+  <form id="editForm">
+    <h2 id="editTitle">Edit turn</h2>
+    <p>Correct words in place to keep their original timing.</p>
+    <div id="wordFields"></div>
+    <label>Speaker <select id="assignment"></select></label>
+    <label>Grouping <select id="grouping"></select></label>
+    <div class="clip-options">
+      <button class="btn ghost" type="button" id="discardEdit">Cancel</button>
+      <button class="btn" type="submit">Save changes</button>
+    </div>
+  </form>
+</dialog>
 <div id="toast" class="toast" hidden></div>
 <script src="/static/app.js"></script>
 </body>
