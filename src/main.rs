@@ -374,8 +374,25 @@ fn find_model_dir(args: &Args) -> Result<PathBuf, String> {
 // Audio decoding (ffmpeg -> 16 kHz mono f32 on stdout)
 // ---------------------------------------------------------------------------------------------------------------
 
+/// ffmpeg from PATH, or the copy downloaded by bootstrap.py into `tools/ffmpeg/` (relative to the current
+/// directory or up to four parent folders of the executable).
+fn find_ffmpeg() -> PathBuf {
+    let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    let mut candidates = vec![PathBuf::from("tools").join("ffmpeg").join(name)];
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir = exe.parent();
+        for _ in 0..4 {
+            if let Some(d) = dir {
+                candidates.push(d.join("tools").join("ffmpeg").join(name));
+                dir = d.parent();
+            }
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from("ffmpeg"))
+}
+
 fn spawn_ffmpeg(input: &Path) -> Result<std::process::Child, String> {
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = Command::new(find_ffmpeg());
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
         .arg(input)
         .args([

@@ -14,38 +14,54 @@ VAD, optional `tinypar` line-break model) and ffmpeg for decoding.
 
 ---
 
+## Quick start on any machine
+
+The repo ships the models (`models/`, ~131 MB) and a prebuilt Windows x64 recognizer
+(`bin/win-x64/tinyasr-mn.exe`), so a fresh clone only needs **Python 3.10+** and one command:
+
+```powershell
+git clone https://github.com/kotakunp/clip-sub.git
+cd clip-sub
+python bootstrap.py          # or double-click setup.cmd
+python webapp\server.py      # opens http://127.0.0.1:8765/  (Windows: double-click start-webapp.cmd)
+```
+
+`bootstrap.py` is idempotent — it checks four things and only fixes what is missing:
+
+| Step | What it does |
+|---|---|
+| Python packages | `pip install sherpa-onnx numpy` (speaker detection) if they cannot be imported |
+| Model files | verifies all 7 files in `models/` by exact byte size; downloads/unpacks any that are missing |
+| Recognizer binary | builds `target/release/tinyasr-mn` with `cargo build --release` if Rust is installed; otherwise (Windows) copies the prebuilt `bin/win-x64/tinyasr-mn.exe` |
+| ffmpeg / ffprobe | uses `PATH`; if absent on Windows, downloads a static ffmpeg build into `tools/ffmpeg/` (the server and CLI both look there automatically) |
+
+Useful flags: `python bootstrap.py --check` (report only, exit code 1 if something is missing),
+`--skip-pip`, `--skip-ffmpeg`. On Windows, `start-webapp.cmd` runs the setup automatically before starting the server.
+On Linux/macOS install Rust (https://rustup.rs; a C compiler is needed for the vendored TinyASR crate) and ffmpeg
+(`brew install ffmpeg` / `sudo apt install ffmpeg`), then run the same `python bootstrap.py`.
+
+---
+
 ## Gaming clip transcriber (web app)
 
 Drop a clip on the page → see who said what, in color.
 
-### One-time setup
+### Setup
 
-Already done in this workspace; repeat these steps on a fresh machine:
+Run `python bootstrap.py` (see [Quick start on any machine](#quick-start-on-any-machine)); `setup.cmd` and
+`start-webapp.cmd` do the same on Windows. Everything is also available by hand:
 
 ```powershell
-# 1. Python packages for speaker detection (sherpa-onnx also brings numpy)
-python -m pip install sherpa-onnx numpy
-
-# 2. Recognizer models in models/ (mn.tzf from the original mn.tzf.gz, en.tzf + tinylid.bin from TinyASR)
-#    models/en.tzf       <- gunzip of https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/en-es-it-pt.tzf.gz
-#    models/tinylid.bin  <- gunzip of tinyasr/models/tinylid.bin.gz
-#    models/mn.tzf, silero_vad.onnx, tinypar.tpar are already documented below.
-
-# 3. Speaker-diarization models in models/diarization/
-New-Item -ItemType Directory -Force models/diarization, models/cache | Out-Null
-curl.exe -sL -o models/diarization/3dspeaker_eres2net_base.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx
-curl.exe -sL -o models/cache/seg.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2
-tar -xjf models/cache/seg.tar.bz2 -C models/diarization
-Remove-Item -Recurse -Force models/cache
+python -m pip install sherpa-onnx numpy                # speaker detection (sherpa-onnx brings numpy)
+cargo build --release                                   # or copy bin\win-x64\tinyasr-mn.exe to target\release\
+# models/ is already in the repo; bootstrap.py re-downloads anything that is missing
 ```
-
-Also needed: `ffmpeg`/`ffprobe` on `PATH`, and the CLI binary built (`cargo build --release`).
 
 ### Run
 
 ```powershell
 python webapp\server.py
-# or double-click start-webapp.cmd
+# or double-click start-webapp.cmd (runs setup first, then starts the server)
 ```
 
 It starts a local server on `http://127.0.0.1:8765/` and opens the page in your browser. Press `Ctrl+C` to stop.
@@ -147,8 +163,9 @@ Sample outputs (from a vocal stem) are in [`examples/`](examples).
 
 ### Quick start
 
-Requirements: the release binary is already built at `target/release/tinyasr-mn.exe`, `ffmpeg` is on `PATH`, and the
-model files are in `models/` (`mn.tzf`, `en.tzf`, `tinylid.bin`, `silero_vad.onnx`, `tinypar.tpar`).
+Requirements: Python 3.10+ and the models (shipped in `models/`). Run `python bootstrap.py` once after cloning: it
+provides the binary at `target/release/tinyasr-mn.exe` (built with cargo, or copied from the prebuilt
+`bin/win-x64/tinyasr-mn.exe` on Windows when Rust is absent) and finds `ffmpeg` on `PATH` or in `tools/ffmpeg/`.
 
 ```powershell
 # Simplest: writes "song (vocals).lrc" next to the input
@@ -233,29 +250,33 @@ cargo build --release
 # -> target\release\tinyasr-mn.exe
 ```
 
-The only Rust dependency is the vendored `tinyasr` crate in `tinyasr/` (sparse clone of upstream, Apache-2.0).
-`tinyasr` compiles with plain `cargo` on MSVC/GNU/Linux/macOS — no C compiler or external crates needed.
+Or, without Rust on Windows x64, use the prebuilt `bin\win-x64\tinyasr-mn.exe` (`bootstrap.py` copies it there, and
+`webapp/server.py` falls back to it when `target/release` is empty). The only Rust dependency is the vendored
+`tinyasr` crate in `tinyasr/` (sparse clone of upstream, Apache-2.0). `tinyasr` compiles with plain `cargo` on
+MSVC/GNU/Linux/macOS — no C compiler or external crates needed.
 
 ### Models
 
+All models are **committed in this repo** (`models/`, 131 MB total), so a clone is ready to use. `bootstrap.py`
+verifies every file by exact byte size and re-downloads/unpacks any that are missing.
 `models/` is looked up relative to the current directory, next to the executable (or up to 3 parent folders), or via
 `--model-dir` / the `TINYASR_MODEL_DIR` environment variable.
 
 | File | Size | Source |
 |---|---|---|
-| `models/mn.tzf` | 41 MB | decompressed `mn.tzf.gz` (Mongolian recognizer) |
-| `models/en.tzf` | 35 MB | decompressed `en-es-it-pt.tzf.gz` from Hugging Face (multilingual pack, used with `--lang en`) |
-| `models/tinylid.bin` | 4.2 MB | decompressed `tinyasr/models/tinylid.bin.gz` (spoken-language ID for `--lang auto`) |
-| `models/silero_vad.onnx` | 2.2 MB | decompressed `models/silero_vad.onnx.gz` from the tinyasr repo |
-| `models/tinypar.tpar` | 0.8 MB | decompressed `models/tinypar.tpar.gz` from the tinyasr repo (optional line breaks) |
-| `models/diarization/sherpa-onnx-pyannote-segmentation-3-0/model.onnx` | 5.7 MB | sherpa-onnx speaker-segmentation release |
-| `models/diarization/3dspeaker_eres2net_base.onnx` | 37.8 MB | sherpa-onnx speaker-recognition release (3D-Speaker ERes2Net) |
+| `models/mn.tzf` | 41.2 MB | gunzip of `mn.tzf.gz` from Hugging Face `TelegramMessenger/TinyASR` (Mongolian recognizer) |
+| `models/en.tzf` | 36.9 MB | gunzip of `en-es-it-pt.tzf.gz` from Hugging Face (multilingual pack, used with `--lang en`) |
+| `models/tinylid.bin` | 4.4 MB | gunzip of `tinyasr/models/tinylid.bin.gz` (spoken-language ID for `--lang auto`) |
+| `models/silero_vad.onnx` | 2.2 MB | gunzip of `tinyasr/models/silero_vad.onnx.gz` (voice activity detection) |
+| `models/tinypar.tpar` | 0.8 MB | gunzip of `tinyasr/models/tinypar.tpar.gz` (optional line breaks) |
+| `models/diarization/sherpa-onnx-pyannote-segmentation-3-0/model.onnx` | 6.0 MB | `sherpa-onnx-pyannote-segmentation-3-0.tar.bz2` from the sherpa-onnx speaker-segmentation release |
+| `models/diarization/3dspeaker_eres2net_base.onnx` | 39.6 MB | `3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx` from the sherpa-onnx speaker-recognition release (3D-Speaker ERes2Net) |
 
-The ASR/VAD/paragraph/tinylid files were produced by gunzipping the files from the tinyasr repository / Hugging Face
-(`TelegramMessenger/TinyASR`). To re-create the first three from the `.gz` files:
+`bootstrap.py` contains the exact URLs; `mn.tzf.gz` in the project root and the `.gz` files under `tinyasr/models/`
+were their download sources. To re-create any model from those local `.gz` files by hand:
 
 ```powershell
-python -c "import gzip,shutil; [shutil.copyfileobj(gzip.open(s,'rb'), open(d,'wb'), 1<<20) for s,d in [('mn.tzf.gz','models/mn.tzf'), ('tinyasr/models/silero_vad.onnx.gz','models/silero_vad.onnx'), ('tinyasr/models/tinypar.tpar.gz','models/tinypar.tpar')]]"
+python -c "import gzip,shutil; [shutil.copyfileobj(gzip.open(s,'rb'), open(d,'wb'), 1<<20) for s,d in [('mn.tzf.gz','models/mn.tzf'), ('tinyasr/models/silero_vad.onnx.gz','models/silero_vad.onnx'), ('tinyasr/models/tinylid.bin.gz','models/tinylid.bin'), ('tinyasr/models/tinypar.tpar.gz','models/tinypar.tpar')]]"
 ```
 
 Other languages: download the matching `.tzf.gz` from the [TinyASR model list](https://huggingface.co/TelegramMessenger/TinyASR),
@@ -264,7 +285,8 @@ gunzip it into `models/` and pass `--lang <code>` (or `--model <path>` when the 
 
 ### How the CLI works
 
-1. `ffmpeg` decodes the input to 16 kHz mono float PCM (streamed from a pipe).
+1. `ffmpeg` (from `PATH`, or `tools/ffmpeg/ffmpeg.exe` when `bootstrap.py` downloaded it there) decodes the input to
+   16 kHz mono float PCM (streamed from a pipe).
 2. The PCM is pushed into TinyASR's `Transcription` in fixed 40 ms frames (640 samples), draining decoded pieces after
    each push. This cadence is deterministic run-to-run and preserves continuations of long sung passages that larger
    pushes were observed to drop.
@@ -292,18 +314,22 @@ The 40 ms feed, model loading, ffmpeg decoding and format rendering live in [`sr
 ## Project layout
 
 ```
-tinyasr-mn/
+clip-sub/
+├─ bootstrap.py          one-command setup: Python packages, models, recognizer binary, ffmpeg (idempotent)
+├─ setup.cmd             Windows double-click wrapper for `python bootstrap.py`
+├─ start-webapp.cmd      Windows launcher: runs bootstrap, then starts the web app
 ├─ src/main.rs           CLI: decoding, line building, LRC/ELRC/SRT/ASS/JSON/TXT renderers, --lang auto (tinylid)
 ├─ webapp/
 │  ├─ server.py          local web app server: upload API, job queue, ffmpeg + TinyASR + sherpa-onnx pipeline
 │  ├─ static/            index.html, style.css, app.js (the drag-and-drop page, no dependencies/build step)
-│  └─ work/              temp uploads & previews (recreated at server start)
-├─ start-webapp.cmd      double-click launcher for the web app
+│  └─ work/              temp uploads & previews (recreated at server start, gitignored)
+├─ bin/win-x64/          prebuilt tinyasr-mn.exe for Windows x64 (used when Rust is not installed)
 ├─ demo/                 gaming-clip-demo.mp4 (synthetic 3-voice demo clip)
-├─ models/               mn.tzf, en.tzf, tinylid.bin, silero_vad.onnx, tinypar.tpar, diarization/*.onnx
+├─ models/               mn.tzf, en.tzf, tinylid.bin, silero_vad.onnx, tinypar.tpar, diarization/*.onnx (committed)
 ├─ examples/             sample CLI outputs (banzan-gitar.lrc / .karaoke.lrc / .ass / .srt / .json)
 ├─ tools/score.py        WER / CER scorer against reference lyrics (Python, stdlib only)
-├─ tinyasr/              sparse clone of https://github.com/dkaraush/tinyasr (src, include, Cargo.toml, 3 model .gz)
+├─ tools/ffmpeg/         only if bootstrap.py downloaded ffmpeg here (gitignored)
+├─ tinyasr/              vendored https://github.com/dkaraush/tinyasr (src, include, Cargo.toml, 3 model .gz)
 ├─ mn.tzf.gz             original compressed Mongolian model
-└─ target/release/tinyasr-mn.exe
+└─ target/release/tinyasr-mn.exe   built by cargo, or copied from bin/ (gitignored)
 ```

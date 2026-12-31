@@ -17,9 +17,10 @@ HTTP API (used by the page):
     GET  /media/<id>       uploaded file for the <video>/<audio> player (Range requests supported)
     GET  /api/health       which pieces are available on this machine
 
-Requirements: ffmpeg + ffprobe on PATH, target/release/tinyasr-mn(.exe) built, models/ populated
-(mn.tzf, en.tzf, tinylid.bin, silero_vad.onnx, tinypar.tpar, diarization models), and
-`pip install sherpa-onnx numpy` for speaker detection (without it, transcripts still work).
+Requirements: ffmpeg + ffprobe (on PATH or in tools/ffmpeg/), target/release/tinyasr-mn(.exe) or the prebuilt
+bin/win-x64/tinyasr-mn.exe, models/ populated (mn.tzf, en.tzf, tinylid.bin, silero_vad.onnx, tinypar.tpar,
+diarization models), and `pip install sherpa-onnx numpy` for speaker detection (without it, transcripts still work).
+Run `python bootstrap.py` once to set all of that up automatically.
 """
 from __future__ import annotations
 
@@ -44,13 +45,27 @@ ROOT = Path(__file__).resolve().parent.parent
 STATIC = Path(__file__).resolve().parent / "static"
 WORK = Path(__file__).resolve().parent / "work"
 MODELS = ROOT / "models"
-EXE = ROOT / "target" / "release" / ("tinyasr-mn.exe" if os.name == "nt" else "tinyasr-mn")
+_EXE_NAME = "tinyasr-mn.exe" if os.name == "nt" else "tinyasr-mn"
+_BUILT_EXE = ROOT / "target" / "release" / _EXE_NAME
+_PREBUILT_EXE = ROOT / "bin" / "win-x64" / "tinyasr-mn.exe"
+EXE = _BUILT_EXE if _BUILT_EXE.is_file() or not _PREBUILT_EXE.is_file() else _PREBUILT_EXE
 DIAR_DIR = MODELS / "diarization"
 DIAR_SEG = DIAR_DIR / "sherpa-onnx-pyannote-segmentation-3-0" / "model.onnx"
 DIAR_EMB = DIAR_DIR / "3dspeaker_eres2net_base.onnx"
 DEMO = ROOT / "demo" / "gaming-clip-demo.mp4"
-FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
-FFPROBE = shutil.which("ffprobe") or "ffprobe"
+_TOOLS_FFMPEG = ROOT / "tools" / "ffmpeg"
+
+
+def _find_tool(name: str) -> str:
+    """ffmpeg/ffprobe from PATH, or the copy bootstrap.py downloads into tools/ffmpeg/."""
+    bundled = _TOOLS_FFMPEG / (name + ".exe")
+    if bundled.is_file():
+        return str(bundled)
+    return shutil.which(name) or name
+
+
+FFMPEG = _find_tool("ffmpeg")
+FFPROBE = _find_tool("ffprobe")
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # Formats a browser can usually play directly from the uploaded file; anything else gets an H.264/AAC
@@ -532,7 +547,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({
                     "ok": True,
                     "engine": EXE.is_file(),
-                    "ffmpeg": bool(shutil.which("ffmpeg")),
+                    "ffmpeg": Path(FFMPEG).is_file() or bool(shutil.which("ffmpeg")),
                     "diarization": DIAR_SEG.is_file() and DIAR_EMB.is_file(),
                     "sherpa_onnx": _have_sherpa(),
                     "demo": DEMO.is_file(),
@@ -706,7 +721,7 @@ def main() -> int:
     diar_ok = sherpa_ok and DIAR_SEG.is_file() and DIAR_EMB.is_file()
     print("Squad Transcript — local gaming clip transcriber", flush=True)
     print(f"  page        : {url}", flush=True)
-    print(f"  recognizer  : {EXE if EXE.is_file() else 'MISSING - run cargo build --release'}", flush=True)
+    print(f"  recognizer  : {EXE if EXE.is_file() else 'MISSING - run: python bootstrap.py'}", flush=True)
     print(f"  language    : {LANG}" + (f" (candidates: {', '.join(langs) or 'none'})" if LANG == "auto" else ""), flush=True)
     if diar_ok:
         print("  speakers    : sherpa-onnx diarization ready", flush=True)

@@ -1,11 +1,7 @@
 /target
 /mn.tzf.gz
-/models/mn.tzf
-/models/en.tzf
-/models/silero_vad.onnx
-/models/tinypar.tpar
-/models/tinylid.bin
-/models/diarization/
+/tools/ffmpeg/
 /webapp/work/
 /webapp/__pycache__/
 /out/
+*.part
