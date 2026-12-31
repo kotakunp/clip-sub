@@ -647,7 +647,7 @@ main{max-width:820px;margin:0 auto;padding:10px 22px 60px}
 <body>
 <header>
 <h1>${escHtml(r.filename)}</h1>
-<p>${escHtml(langLabel(r.lang))} · ${fmtDur(r.duration)} · ${r.turns.length} lines · ${r.words} words · generated locally with TinyASR + sherpa-onnx</p>
+<p>${escHtml(langLabel(r.lang))} · ${fmtDur(r.duration)} · ${r.turns.length} lines · ${r.words} words · generated with TinyASR + sherpa-onnx</p>
 <div class="legend">${legend}</div>
 </header>
 <main>
@@ -885,6 +885,7 @@ async function checkHealth() {
   try {
     const h = await (await fetch('/api/health', { cache: 'no-store' })).json();
     $('#retention').textContent = 'Inactive clips expire after ' + Math.ceil(h.retention / 60) + ' min. Replacing a clip deletes it.';
+    $('#privacy').textContent = h.hosted ? 'Media uploads to this server.' : 'Processed on this PC.';
     const problems = [];
     if (!h.engine) problems.push('recognizer binary missing — run "cargo build --release"');
     if (!h.ffmpeg) problems.push('FFmpeg or ffprobe unavailable');

@@ -1,0 +1,37 @@
+# Dokploy. Set CLIP_PASSWORD at runtime. Route HTTPS to container port 3000.
+providers = ["python"]
+buildImage = "rust:1.96-slim-bookworm"
+
+[variables]
+NIXPACKS_PATH = "/usr/local/bin:/usr/bin:/bin"
+PYTHONUNBUFFERED = "1"
+PYTHONDONTWRITEBYTECODE = "1"
+CLIP_WORK_ROOT = "/tmp/clip-sub"
+CLIP_MAX_UPLOAD_MB = "512"
+CLIP_MAX_SECONDS = "1800"
+CLIP_PREVIEW_MB = "512"
+CLIP_DISK_MB = "4096"
+CLIP_MAX_JOBS = "4"
+CLIP_RETENTION_SECONDS = "1800"
+CLIP_THREADS = "4"
+
+[phases.setup]
+nixPkgs = []
+nixLibs = []
+aptPkgs = []
+onlyIncludeFiles = ["requirements.txt"]
+cmds = ["apt-get update && apt-get install -y --no-install-recommends python3-venv ffmpeg libgomp1 ca-certificates"]
+
+[phases.install]
+onlyIncludeFiles = ["requirements.txt"]
+cmds = ["python3 -m venv /opt/venv", "/opt/venv/bin/pip install --no-cache-dir --only-binary=:all: -r requirements.txt"]
+cacheDirectories = []
+paths = ["/opt/venv/bin"]
+
+[phases.build]
+onlyIncludeFiles = ["src", "tinyasr", "Cargo.toml", "Cargo.lock"]
+cmds = ["cargo build --release --locked"]
+
+[start]
+user = "clip"
+cmd = '/opt/venv/bin/python bootstrap.py --check && exec /opt/venv/bin/python webapp/server.py --host 0.0.0.0 --port "${PORT:-3000}" --no-browser'

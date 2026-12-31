@@ -1,0 +1,12 @@
+.git
+target
+**/target
+.venv
+**/__pycache__
+webapp/work
+tools/ffmpeg
+.env*
+*.part
+.DS_Store
+lyrics
+examples

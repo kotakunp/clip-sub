@@ -1,6 +1,6 @@
 # tinyasr-mn — local speech tools (Mongolian + English)
 
-Two local tools in one project, both running on CPU with no cloud calls:
+Both tools run on CPU. By default your files stay on the local machine. For a private hosted instance, follow the [Dokploy / Nixpacks guide](DEPLOY.md). Hosted uploads are processed on the server.
 
 1. **Squad Transcript** — a drag-and-drop local web page for gaming clips: transcribes what is being said,
    detects who is speaking in a voice-chat mix and colors every speaker, with a click-to-seek player and
@@ -17,7 +17,7 @@ VAD, optional `tinypar` line-break model) and ffmpeg for decoding.
 ## Quick start on any machine
 
 The repo ships the models (`models/`, ~131 MB) and a prebuilt Windows x64 recognizer
-(`bin/win-x64/tinyasr-mn.exe`), so a fresh clone only needs **Python 3.10+** and one command:
+(`bin/win-x64/tinyasr-mn.exe`), so on Windows x64 you can start with **Python 3.10+**. Linux and macOS also need Rust 1.88+ and FFmpeg with ffprobe.
 
 ```powershell
 git clone https://github.com/kotakunp/clip-sub.git
@@ -37,7 +37,7 @@ python webapp\server.py      # opens http://127.0.0.1:8765/  (Windows: double-cl
 
 Useful flags: `python bootstrap.py --check` (report only, exit code 1 if something is missing),
 `--skip-pip`, `--skip-ffmpeg`. On Windows, `start-webapp.cmd` runs the setup automatically before starting the server.
-On Linux/macOS install Rust (https://rustup.rs; a C compiler is needed for the vendored TinyASR crate) and ffmpeg
+On Linux/macOS install Rust (https://rustup.rs; use the stable toolchain) and ffmpeg
 (`brew install ffmpeg` / `sudo apt install ffmpeg`), then run the same `python bootstrap.py`.
 
 ---
@@ -68,7 +68,7 @@ It starts a local server on `http://127.0.0.1:8765/` and opens the page in your 
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--port <n>` | `8765` | Port for the local server (bound to `127.0.0.1` only) |
+| `--port <n>` | `8765` | Port for the local server (defaults to `127.0.0.1`) |
 | `--no-browser` | off | Don't open the browser automatically |
 | `--lang <code>` | `auto` | `auto` detects English/Mongolian per clip with `tinylid`; or force `en` / `mn` |
 | `--threshold <f>` | `0.6` | Diarization clustering threshold: higher = fewer speakers, lower = more (try 0.55–0.7) |
@@ -85,32 +85,30 @@ It starts a local server on `http://127.0.0.1:8765/` and opens the page in your 
    - **Click a line or a word** to jump the video there. While playing, the current line is highlighted, the
      spoken word is lit up, and the transcript auto-scrolls ("Follow playback").
    - **Click a speaker name** to rename them (e.g. "Ghost", "Azaa") — names are used in every export.
-   - **Click a speaker chip** in the legend to dim/mute that speaker's lines (to read one person's part).
+   - **Click a speaker chip** in the legend to dim that speaker's lines (to read one person's part).
    - **Export**: standalone colored `HTML`, `SRT`, `VTT` (`<v Speaker>` voice tags, colors follow the timestamps in
      players that support them), `TXT`, `JSON` (turns, speakers, word timings), or **Copy text**.
-4. **← New clip** resets; dropping another file at any time starts it right away.
-
-Everything stays on this PC: uploads and temp files live in `webapp/work/<id>/` (cleared at the next server start)
-and are only served to the local page.
+4. Choose **Edit** on a turn to correct words, reassign a speaker, split or merge. All exports reflect the edits. Export before deleting or replacing your clip.
+5. **Cancel clip** stops pending work. **Delete & start over** removes the clip. Local results expire after an hour of inactivity by default. Each server gets its own temporary directory.
 
 ### How it works
 
 1. The page uploads the raw file (`POST /api/clips`) and polls `GET /api/clips/<id>` every 300 ms; jobs run one at a
    time on a worker thread (a second clip shows *Queued…* until the first finishes).
-2. `ffmpeg` decodes the file to 16 kHz mono PCM (also used for the browser preview: mkv/mov/avi… get an
-   H.264/AAC mp4 transcode in `webapp/work/<id>/playback.mp4`; audio-only files use an `<audio>` player).
-3. `tinyasr-mn.exe <clip> --lang auto -f json -o transcript.json -q` produces line + word timings
-   (`tinylid` + the first 30 s of speech picks `en` or `mn`).
+2. The browser offers a choice for multi-track captures. FFmpeg decodes the selected stream once to 16 kHz mono PCM, retaining leading silence. Incompatible containers and multi-track sources get a browser preview with the selected audio.
+3. The CLI reads that PCM with `--pcm-f32`. Choose auto detection or set the language before uploading. Comma-separated names and phrases become hotwords.
+
 4. `sherpa-onnx` offline diarization runs on the PCM: pyannote segmentation 3.0 + 3D-Speaker ERes2Net embeddings +
    fast clustering → `(start, end, speaker)` segments.
-5. Every recognized word is assigned to the speaker whose segment overlaps it most (midpoint / nearest-segment
-   fallbacks, gap filling from neighbours). Words are grouped into turns: a new turn starts when the speaker changes
+5. Every recognized word is assigned to the speaker whose segment overlaps it most (nearby segments break gaps, distant or ambiguous gaps remain unknown). Words are grouped into turns: a new turn starts when the speaker changes
    or when the pause reaches `--gap` seconds. Speakers are numbered in order of first appearance; the page assigns
-   colors and lets you rename/mute them.
+   colors and lets you rename/dim them.
 6. `/media/<id>` streams the uploaded file with HTTP `Range` support so seeking works.
 
+Send `X-Choose-Track: 1` to enable selection. If status is `select`, submit `POST /api/clips/<id>/track/<zero-based index>`. Otherwise audio defaults to the first track. Use `DELETE /api/clips/<id>` to cancel or delete.
+
 API in short: `POST /api/clips` (raw body, `X-Filename: <url-encoded name>`) → `{"id"}`;
-`POST /api/demo`; `GET /api/clips/<id>` → `{status: queued|running|done|error, stage, progress, result, error}`;
+`POST /api/demo`; `GET /api/clips/<id>` → `{status: queued|running|select|done|error, stage, progress, result, error}`;
 `GET /media/<id>`; `GET /api/health`. Result JSON: `{filename, lang, duration, turns:[{start,end,speaker,text,words}],
 speakers:[{index,seconds,turns,words}], words, has_video, warnings}`.
 
@@ -138,7 +136,7 @@ speakers:[{index,seconds,turns,words}], words, has_video, warnings}`.
   or heavily compressed Discord audio may lose lines.
 - Shapes: the demo clip is generated with Windows TTS voices (not real players); real CS:GO/Valorant/etc. voice chat
   will have more crosstalk and peaking.
-- `webapp/work/` is wiped at every server start; exported files are the way to keep results.
+- Export before closing the page. Names and corrections live only in the browser.
 
 ---
 

@@ -25,6 +25,7 @@ Run `python bootstrap.py` once to set all of that up automatically.
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import signal
 import json
@@ -58,6 +59,10 @@ WORK = WORK_ROOT
 MODELS = ROOT / "models"
 EXE = runtime.engine()
 HEALTH = {}
+# Read once and do not pass deployment credentials to child processes.
+PASSWORD = os.environ.pop("CLIP_PASSWORD", "")
+MEDIA_INPUT = ["-protocol_whitelist", "file,pipe", "-format_whitelist",
+               "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts,asf,flv,mp3,wav,flac,ogg,aac,opus,aiff,ac3,ape,wv,caf,amr"]
 DIAR_DIR = MODELS / "diarization"
 DIAR_SEG = DIAR_DIR / "sherpa-onnx-pyannote-segmentation-3-0" / "model.onnx"
 DIAR_EMB = DIAR_DIR / "3dspeaker_eres2net_base.onnx"
@@ -248,7 +253,7 @@ def run_cmd(cmd: list[str], timeout: float = 3600, cwd: str | None = None) -> su
 
 
 def probe_media(path: Path) -> dict:
-    p = run_cmd([FFPROBE, "-v", "error", "-protocol_whitelist", "file,pipe",
+    p = run_cmd([FFPROBE, "-v", "error", *MEDIA_INPUT,
                  "-show_entries", "format=duration,start_time:stream=index,codec_type,codec_name,channels,start_time:"
                  "stream_tags=language,title:stream_disposition=attached_pic", "-of", "json", str(path)], timeout=60)
     if p.returncode:
@@ -269,7 +274,7 @@ def probe_media(path: Path) -> dict:
 def decode_audio(input_path: Path, out_f32: Path, track=0):
     # Insert silence before delayed audio on the same timeline as the preview.
     import numpy as np
-    cmd = [FFMPEG, "-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file,pipe",
+    cmd = [FFMPEG, "-nostdin", "-v", "error", "-y", *MEDIA_INPUT,
            "-i", str(input_path), "-map", f"0:a:{track}", "-vn", "-ac", "1",
            "-af", "aresample=16000:async=1:first_pts=0", "-t", str(MAX_SECONDS + 1),
            "-f", "f32le", str(out_f32)]
@@ -282,7 +287,7 @@ def decode_audio(input_path: Path, out_f32: Path, track=0):
 
 
 def make_preview(input_path: Path, output: Path, video: dict | None, track: int):
-    cmd = [FFMPEG, "-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file,pipe", "-i", str(input_path)]
+    cmd = [FFMPEG, "-nostdin", "-v", "error", "-y", *MEDIA_INPUT, "-i", str(input_path)]
     if video:
         cmd += ["-map", f"0:{video['index']}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
                 "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p"]
@@ -592,6 +597,36 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 60
 
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        if self.command == "GET" and self.path == "/healthz":
+            return True
+        if PASSWORD:
+            expected = b"Basic " + base64.b64encode(("clip:" + PASSWORD).encode())
+            if not secrets.compare_digest(self.headers.get("Authorization", "").encode(), expected):
+                self.close_connection = True
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="Clip-sub", charset="UTF-8"')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return False
+        if self.command in {"POST", "DELETE"}:
+            origin = self.headers.get("Origin")
+            if (origin and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host")) or self.headers.get("Sec-Fetch-Site") == "cross-site":
+                self.send_error(403)
+                return False
+            if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) > 1:
+                self.send_error(400)
+                return False
+        return True
+
+    def end_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+        super().end_headers()
+
     def log_message(self, fmt, *args):  # silence per-request console noise (uploads poll every 300 ms)
         pass
 
@@ -669,6 +704,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
         try:
+            if path == "/healthz":
+                ready = bool(HEALTH.get("ok")) and not STOP.is_set()
+                return self._send_json({"ok": ready}, 200 if ready else 503)
             if path in ("/", "/index.html"):
                 return self._send_file(STATIC / "index.html")
             if path.startswith("/static/"):
@@ -696,7 +734,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
         except Exception as e:  # noqa: BLE001
             try:
-                self._send_json({"error": str(e)}, 500)
+                self._send_json({"error": "Server error"}, 500)
             except Exception:
                 pass
 
@@ -747,7 +785,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
         except Exception as e:  # noqa: BLE001
             try:
-                self._send_json({"error": str(e)}, 500)
+                self._send_json({"error": "Server error"}, 500)
             except Exception:
                 pass
 
@@ -769,6 +807,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             length = 0
         if length <= 0:
+            self.close_connection = True
             return self._send_json({"error": "the upload is empty"}, 400)
         if length > MAX_UPLOAD:
             self.close_connection = True
@@ -830,7 +869,7 @@ def readiness():
     ffmpeg = runtime.runnable(FFMPEG) and runtime.runnable(FFPROBE)
     models = bool(langs and (MODELS / "silero_vad.onnx").is_file() and
                   ((MODELS / "tinylid.bin").is_file() if LANG == "auto" else LANG in langs))
-    return {"ok": engine and ffmpeg and numpy_ok and models, "engine": engine, "ffmpeg": ffmpeg,
+    return {"hosted": HOST not in ("127.0.0.1", "localhost", "::1"), "ok": engine and ffmpeg and numpy_ok and models, "engine": engine, "ffmpeg": ffmpeg,
             "numpy": numpy_ok, "models": models, "languages": langs, "demo": DEMO.is_file(),
             "retention": RETENTION, "max_upload": MAX_UPLOAD, "sherpa_onnx": _have_sherpa(),
             "diarization": DIAR_SEG.is_file() and DIAR_EMB.is_file()}
@@ -865,11 +904,13 @@ def main() -> int:
                     help="diarization clustering threshold, higher = fewer speakers [default: 0.6]")
     ap.add_argument("--gap", type=float, default=0.8,
                     help="pause in seconds that starts a new line for the same speaker [default: 0.8]")
-    ap.add_argument("--threads", type=int, default=min(os.cpu_count() or 4, 8),
+    ap.add_argument("--threads", type=int, default=int(os.getenv("CLIP_THREADS", min(os.cpu_count() or 4, 8))),
                     help="CPU threads for speaker detection [default: min(cores, 8)]")
     args = ap.parse_args()
     LANG, THRESHOLD, GAP_BREAK, THREADS, HOST, PORT = args.lang, args.threshold, args.gap, args.threads, args.host, args.port
 
+    if HOST not in ("127.0.0.1", "localhost", "::1") and not PASSWORD:
+        ap.error("Set CLIP_PASSWORD before binding outside localhost")
     if not (math.isfinite(GAP_BREAK) and GAP_BREAK >= 0 and 0 < THRESHOLD <= 1 and THREADS > 0):
         ap.error("invalid gap, threshold or thread count")
     if min(MAX_JOBS, MAX_SECONDS, MAX_UPLOAD, MAX_PREVIEW, RETENTION) <= 0 or MAX_TOTAL <= SCRATCH:
