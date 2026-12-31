@@ -30,6 +30,10 @@
 
   <!-- IDLE: drop zone -->
   <section id="dropSection" class="drop-hero">
+    <div class="clip-options">
+      <label>Language <select id="language"><option value="">Server default</option><option value="auto">Auto</option><option value="mn">Mongolian</option><option value="en">English</option></select></label>
+      <label>Names and phrases <input id="hotwords" maxlength="600" placeholder="Separate with commas"></label>
+    </div>
     <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop a clip here or click to choose a file">
       <div class="dz-icon" aria-hidden="true">
         <svg viewBox="0 0 24 24" width="42" height="42" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
@@ -57,6 +61,7 @@
     <div class="status-body">
       <div class="status-title" id="statusTitle">Uploading…</div>
       <div class="status-sub" id="statusSub"></div>
+      <div class="clip-options" id="tracks" hidden></div>
       <div class="progress" id="progress"><div class="progress-bar" id="progressBar"></div></div>
     </div>
   </section>

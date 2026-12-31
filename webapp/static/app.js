@@ -124,6 +124,9 @@ function uploadFile(file, onProgress) {
     xhr.open('POST', '/api/clips');
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
+    xhr.setRequestHeader('X-Choose-Track', '1');
+    xhr.setRequestHeader('X-Language', $('#language').value);
+    xhr.setRequestHeader('X-Hotwords', encodeURIComponent($('#hotwords').value));
     xhr.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total); };
     xhr.onload = () => {
       let body = {};
@@ -139,6 +142,7 @@ function uploadFile(file, onProgress) {
 function startClip() {
   // invalidate any in-flight upload/poll from the previous clip
   state.pollToken++;
+  $('#tracks').hidden = true;
   state.jobId = null;
   stopPlayback();
   state.player = null;
@@ -200,6 +204,28 @@ async function pollJob(id, token) {
     }
     const job = await res.json();
     if (token !== state.pollToken) return;
+    if (job.status === 'select') {
+      showStatus('Choose the voice track', job.filename, null);
+      const choices = $('#tracks');
+      choices.replaceChildren();
+      choices.hidden = false;
+      job.tracks.forEach((label, index) => {
+        const button = document.createElement('button');
+        button.className = 'btn ghost';
+        button.textContent = label;
+        button.onclick = async () => {
+          if (token !== state.pollToken) return;
+          choices.hidden = true;
+          try {
+            const response = await fetch(`/api/clips/${id}/track/${index}`, {method:'POST'});
+            if (!response.ok) throw new Error('Could not select this track.');
+            await pollJob(id, token);
+          } catch (error) { if (token === state.pollToken) showError(error.message); }
+        };
+        choices.append(button);
+      });
+      return;
+    }
     if (job.status === 'done') { showResult(job.result); return; }
     if (job.status === 'error') { showError(job.error || 'Transcription failed.'); return; }
     if (job.status === 'queued') {
@@ -281,7 +307,7 @@ function renderMeta(result) {
   $('#clipName').title = result.filename;
   const langPill = $('#langPill');
   langPill.textContent = langLabel(result.lang);
-  langPill.title = `Language: ${result.lang || 'unknown'}${result.lang !== 'auto' ? ' (detected automatically)' : ''}`;
+  langPill.title = `Language: ${result.lang || 'unknown'}${result.automatic ? ' (detected automatically)' : ''}`;
   $('#durPill').textContent = fmtDur(result.duration);
   const spkCount = (result.speakers || []).length;
   $('#countPill').textContent = `${result.turns.length} lines · ${result.words} words` + (spkCount ? ` · ${spkCount} speaker${spkCount === 1 ? '' : 's'}` : '');

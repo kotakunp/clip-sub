@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import mimetypes
 import os
 import queue
@@ -84,6 +85,7 @@ MIME_TYPES = {
     ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".oga": "audio/ogg",
     ".flac": "audio/flac", ".m4a": "audio/mp4", ".aac": "audio/aac", ".opus": "audio/ogg",
 }
+MAX_SECONDS = int(os.getenv("CLIP_MAX_SECONDS", "3600"))
 MAX_UPLOAD = 4 * 1024 ** 3  # 4 GiB
 
 # Settings filled from the command line in main().
@@ -109,11 +111,11 @@ class PipelineError(Exception):
 # Job store
 # ---------------------------------------------------------------------------------------------------------------
 
-def create_job(jid: str, filename: str, ext: str, dirpath: Path, input_path: Path) -> None:
+def create_job(jid: str, filename: str, ext: str, dirpath: Path, input_path: Path, **options) -> None:
     job = {
         "id": jid, "filename": filename, "ext": ext, "dir": dirpath, "input": input_path, "playback": None,
         "status": "queued", "stage": "Queued…", "progress": None, "error": None, "result": None,
-        "created": time.time(),
+        "created": time.time(), "lang": LANG, "hotwords": [], "track": 0, **options,
     }
     with JOBS_LOCK:
         JOBS[jid] = job
@@ -132,7 +134,7 @@ def snapshot_job(jid: str) -> dict | None:
         job = JOBS.get(jid)
         if job is None:
             return None
-        return {k: v for k, v in job.items() if k not in ("dir", "input", "playback")}
+        return {k: v for k, v in job.items() if k not in ("dir", "input", "playback", "probe", "hotwords")}
 
 
 def clean_filename(name: str) -> str:
@@ -157,53 +159,60 @@ def run_cmd(cmd: list[str], timeout: float = 3600, cwd: str | None = None) -> su
     )
 
 
-def decode_audio(input_path: Path, out_f32: Path):
-    """Decode any audio/video to 16 kHz mono float32 samples with ffmpeg."""
+def probe_media(path: Path) -> dict:
+    p = run_cmd([FFPROBE, "-v", "error", "-protocol_whitelist", "file,pipe",
+                 "-show_entries", "format=duration,start_time:stream=index,codec_type,codec_name,channels,start_time:"
+                 "stream_tags=language,title:stream_disposition=attached_pic", "-of", "json", str(path)], timeout=60)
+    if p.returncode:
+        raise PipelineError("Could not read this media file.")
+    data = json.loads(p.stdout)
+    streams = data.get("streams", [])
+    audio = [x for x in streams if x["codec_type"] == "audio"]
+    if not audio:
+        raise PipelineError("The file has no audio track.")
+    video = next((x for x in streams if x["codec_type"] == "video"
+                  and not x.get("disposition", {}).get("attached_pic")), None)
+    duration = float(data.get("format", {}).get("duration", 0))
+    if not math.isfinite(duration) or duration > MAX_SECONDS:
+        raise PipelineError(f"Clip exceeds the {MAX_SECONDS} second limit.")
+    return {"audio": audio, "video": video}
+
+
+def decode_audio(input_path: Path, out_f32: Path, track=0):
+    # Insert silence before delayed audio on the same timeline as the preview.
     import numpy as np
-
-    cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-i", str(input_path),
-           "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", str(out_f32)]
-    try:
-        p = run_cmd(cmd)
-    except subprocess.TimeoutExpired:
-        raise PipelineError("Timed out while decoding the audio.")
-    if p.returncode != 0 or not out_f32.is_file() or out_f32.stat().st_size < 4:
-        lines = (p.stderr or p.stdout or "").strip().splitlines()
-        detail = lines[-1] if lines else "ffmpeg could not read the file"
-        raise PipelineError(f"Could not decode audio from this file ({detail}). Is it a valid video or audio file?")
-    samples = np.fromfile(out_f32, dtype="<f4")
-    out_f32.unlink(missing_ok=True)
-    return samples
+    cmd = [FFMPEG, "-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file,pipe",
+           "-i", str(input_path), "-map", f"0:a:{track}", "-vn", "-ac", "1",
+           "-af", "aresample=16000:async=1:first_pts=0", "-t", str(MAX_SECONDS + 1),
+           "-f", "f32le", str(out_f32)]
+    p = run_cmd(cmd)
+    if p.returncode or not out_f32.exists() or out_f32.stat().st_size < 4:
+        raise PipelineError("Could not decode the selected audio track.")
+    if out_f32.stat().st_size > MAX_SECONDS * 64000:
+        raise PipelineError(f"Clip exceeds the {MAX_SECONDS} second limit.")
+    return np.memmap(out_f32, dtype="<f4", mode="r")
 
 
-def has_video_stream(path: Path) -> bool:
-    try:
-        p = run_cmd([FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_type",
-                     "-of", "csv=p=0", str(path)], timeout=60)
-        return p.returncode == 0 and "video" in p.stdout
-    except Exception:
-        return True
+def make_preview(input_path: Path, output: Path, video: dict | None, track: int):
+    cmd = [FFMPEG, "-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file,pipe", "-i", str(input_path)]
+    if video:
+        cmd += ["-map", f"0:{video['index']}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+                "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p"]
+    cmd += ["-map", f"0:a:{track}", "-af", "aresample=async=1:first_pts=0", "-c:a", "aac",
+            "-b:a", "128k", "-t", str(MAX_SECONDS + 1), "-movflags", "+faststart", str(output)]
+    if run_cmd(cmd).returncode or not output.exists() or not output.stat().st_size:
+        output.unlink(missing_ok=True)
+        raise PipelineError("Could not prepare a preview of the selected audio track.")
 
 
-def make_preview(input_path: Path, out_mp4: Path) -> bool:
-    """Transcode to a browser-friendly H.264/AAC mp4 for the <video> player."""
-    cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-i", str(input_path),
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p",
-           "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out_mp4)]
-    try:
-        p = run_cmd(cmd, timeout=3600)
-        return p.returncode == 0 and out_mp4.is_file() and out_mp4.stat().st_size > 0
-    except Exception:
-        out_mp4.unlink(missing_ok=True)
-        return False
-
-
-def transcribe(input_path: Path, json_path: Path, lang: str) -> dict:
+def transcribe(input_path: Path, json_path: Path, lang: str, hotwords=()) -> dict:
     """Run tinyasr-mn once on the file and return its JSON transcript (lines + word timings)."""
     if not EXE.is_file():
         raise PipelineError("The recognizer binary is missing. Build it once with 'cargo build --release' in the project folder.")
-    cmd = [str(EXE), str(input_path), "--lang", lang, "--model-dir", str(MODELS),
+    cmd = [str(EXE), str(input_path), "--pcm-f32", "--lang", lang, "--model-dir", str(MODELS),
            "-f", "json", "-o", str(json_path), "-q"]
+    for word in hotwords:
+        cmd.extend(["--hotword", word])
     try:
         p = run_cmd(cmd, timeout=7200, cwd=str(ROOT))
     except subprocess.TimeoutExpired:
@@ -375,23 +384,35 @@ def process_job(jid: str) -> None:
     print(f"[{jid}] {filename}: starting", flush=True)
     try:
         set_job(jid, status="running", stage="Decoding audio…", progress=None)
-        samples = decode_audio(input_path, dirpath / "audio.f32")
+        probe = job.get("probe") or probe_media(input_path)
+        audio, video = probe["audio"], probe["video"]
+        track = job["track"]
+        if len(audio) > 1 and track is None:
+            tracks = []
+            for i, stream in enumerate(audio):
+                tags = stream.get("tags", {})
+                name = tags.get("title") or tags.get("language") or stream.get("codec_name", "Audio")
+                tracks.append(f"{i+1} · {name} ({stream.get('channels', '?')} channels)")
+            set_job(jid, status="select", stage="Choose audio track", tracks=tracks, probe=probe)
+            return
+        track = track or 0
+        if not 0 <= track < len(audio):
+            raise PipelineError("Audio track is out of range.")
+        pcm = dirpath / "audio.f32"
+        samples = decode_audio(input_path, pcm, track)
         audio_duration = len(samples) / 16000.0
 
-        has_video = has_video_stream(input_path)
+        has_video = video is not None
         playback = None
-        if ext not in WEB_SAFE_EXT:
+        if (ext not in WEB_SAFE_EXT or len(audio) > 1 or
+                (video and video["codec_name"] not in {"h264", "vp8", "vp9", "av1"}) or
+                (not video and ext in {".mp4", ".m4v", ".mov", ".webm"})):
             set_job(jid, stage="Preparing browser preview…", progress=None)
-            out_mp4 = dirpath / "playback.mp4"
-            if make_preview(input_path, out_mp4):
-                playback = out_mp4
-                has_video = True
-            else:
-                out_mp4.unlink(missing_ok=True)
+            playback = dirpath / ("playback.mp4" if video else "playback.m4a")
+            make_preview(input_path, playback, video, track)
         set_job(jid, playback=playback)
-
         set_job(jid, stage="Transcribing…", progress=None)
-        asr = transcribe(input_path, dirpath / "transcript.json", LANG)
+        asr = transcribe(pcm, dirpath / "transcript.json", job["lang"], job["hotwords"])
 
         diar: list[tuple[float, float, int]] = []
         warnings: list[str] = []
@@ -408,6 +429,7 @@ def process_job(jid: str) -> None:
             warnings.append("Speaker-detection models are missing from models/diarization/. "
                             "Showing the transcript without speaker labels.")
         del samples
+        pcm.unlink(missing_ok=True)
 
         merged = build_turns(asr.get("lines") or [], diar, GAP_BREAK)
         turns, speakers = merged["turns"], merged["speakers"]
@@ -422,7 +444,8 @@ def process_job(jid: str) -> None:
         result = {
             "id": jid,
             "filename": filename,
-            "lang": asr.get("lang") or LANG,
+            "lang": asr.get("lang") or job["lang"],
+            "automatic": job["lang"] == "auto", "track": track,
             "duration": round(float(duration), 2),
             "turns": turns,
             "speakers": speakers,
@@ -603,6 +626,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urllib.parse.urlsplit(self.path).path
         try:
+            match = re.fullmatch(r"/api/clips/([a-f0-9]{4,32})/track/([0-9]{1,4})", path)
+            if match:
+                self._drain_body()
+                jid, track = match[1], int(match[2])
+                with JOBS_LOCK:
+                    job = JOBS.get(jid)
+                    valid = job and job["status"] == "select" and track < len(job["tracks"])
+                    if valid:
+                        job.update(status="queued", stage="Queued…", track=track)
+                if not valid:
+                    return self._send_json({"error": "Invalid track or job state"}, 409)
+                QUEUE.put(jid)
+                return self._send_json({"id": jid})
             if path == "/api/clips":
                 return self._handle_upload()
             if path == "/api/demo":
@@ -640,6 +676,11 @@ class Handler(BaseHTTPRequestHandler):
         if length > MAX_UPLOAD:
             self._drain_body()
             return self._send_json({"error": "file is too large (limit 4 GB)"}, 413)
+        lang = self.headers.get("X-Language") or LANG
+        hotwords = [w.strip() for w in urllib.parse.unquote(self.headers.get("X-Hotwords", "")).split(",") if w.strip()]
+        if (lang != LANG and lang not in ("auto", "en", "mn")) or len(hotwords) > 32 or any(len(w)>80 or "\x00" in w for w in hotwords):
+            self.close_connection = True
+            return self._send_json({"error": "Invalid language or hotwords (32 phrases, 80 characters each)."}, 400)
         filename = clean_filename(urllib.parse.unquote(self.headers.get("X-Filename") or "clip"))
         ext = safe_ext(filename)
         jid = secrets.token_hex(6)
@@ -659,7 +700,8 @@ class Handler(BaseHTTPRequestHandler):
             shutil.rmtree(dirpath, ignore_errors=True)
             self.close_connection = True
             return self._send_json({"error": f"Upload failed: {e}"}, 400)
-        create_job(jid, filename, ext, dirpath, input_path)
+        create_job(jid, filename, ext, dirpath, input_path, lang=lang, hotwords=hotwords,
+                   track=None if self.headers.get("X-Choose-Track") == "1" else 0)
         return self._send_json({"id": jid})
 
     def _handle_demo(self) -> None:
