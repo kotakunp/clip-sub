@@ -1,0 +1,53 @@
+name: Regression checks
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install media and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          rustup toolchain install 1.96.0 --profile minimal --component rustfmt,clippy
+          rustup override set 1.96.0
+          python -m pip install -r requirements.txt playwright==1.66.1
+      - name: Test both Rust crates
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets --no-deps -- -D warnings
+          cargo test --locked
+          cargo test --manifest-path tinyasr/Cargo.toml
+          cargo build --release --locked
+      - name: Check readiness, media, APIs and exports
+        run: |
+          python bootstrap.py --check
+          python -m unittest discover -s tests -v
+          node --test tests/browser.test.cjs
+      - name: Browser workflow
+        env:
+          CHROME_CHANNEL: chrome
+        run: python tests/e2e.py
+
+  windows-bundle:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check the shipped executable without a Rust build
+        run: |
+          python -c "from webapp import runtime as r; assert r.verified(r.PREBUILT) and r.engine_ready(r.engine())"
+          bin/win-x64/tinyasr-mn.exe --version
