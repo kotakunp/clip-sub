@@ -10,6 +10,8 @@ name = "tinyasr-mn"
 path = "src/main.rs"
 
 [dependencies]
+same-file = "1.0.6"
+tempfile = { version = "3.27", default-features = false }
 tinyasr = { path = "tinyasr" }
 
 [profile.release]

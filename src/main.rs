@@ -4,6 +4,7 @@
 //! optional `tinypar` paragraph / line-break model) yields words with start/end times -> words are grouped into
 //! lines -> written out as LRC, enhanced (word-timed) LRC, SRT, ASS karaoke, JSON or plain text.
 
+mod output;
 use std::fs;
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -34,6 +35,7 @@ OUTPUT:
                               txt   plain text
     -o, --out <PATH>        Output file (or '-' for stdout). Only valid with a single format.
                             Default: next to the input: <stem>.lrc, <stem>.karaoke.lrc, <stem>.srt, ...
+    --force                 Replace existing exports (never the input)
     --out-dir <DIR>         Write all outputs into this directory instead (created if missing).
     --title <TEXT>          [ti:...] tag in LRC output
     --artist <TEXT>         [ar:...] tag in LRC output
@@ -111,6 +113,7 @@ struct Args {
     context_file: Option<PathBuf>,
     quiet: bool,
     progress: bool,
+    force: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -177,13 +180,17 @@ fn parse_args() -> Result<Args, String> {
         para: None,
         no_para: false,
         beam: 4,
-        threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8),
+        threads: std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(8),
         hotwords: Vec::new(),
         hotwords_file: None,
         context: None,
         context_file: None,
         quiet: false,
         progress: false,
+        force: false,
     };
 
     let mut i = 0;
@@ -209,6 +216,10 @@ fn parse_args() -> Result<Args, String> {
         }
         if a == "-q" || a == "--quiet" {
             args.quiet = true;
+            continue;
+        }
+        if a == "--force" {
+            args.force = true;
             continue;
         }
         if a == "--progress" {
@@ -266,15 +277,21 @@ fn parse_args() -> Result<Args, String> {
             "--album" => args.album = Some(value("--album")?),
             "--offset" => {
                 let v = value("--offset")?;
-                args.offset = v.parse().map_err(|_| format!("invalid --offset '{v}' (seconds expected)"))?;
+                args.offset = v
+                    .parse()
+                    .map_err(|_| format!("invalid --offset '{v}' (seconds expected)"))?;
             }
             "--max-line" => {
                 let v = value("--max-line")?;
-                args.max_line = v.parse().map_err(|_| format!("invalid --max-line '{v}' (characters expected)"))?;
+                args.max_line = v
+                    .parse()
+                    .map_err(|_| format!("invalid --max-line '{v}' (characters expected)"))?;
             }
             "--gap" => {
                 let v = value("--gap")?;
-                args.gap = v.parse().map_err(|_| format!("invalid --gap '{v}' (seconds expected)"))?;
+                args.gap = v
+                    .parse()
+                    .map_err(|_| format!("invalid --gap '{v}' (seconds expected)"))?;
                 if args.gap < 0.0 {
                     return Err("--gap must not be negative".into());
                 }
@@ -288,14 +305,18 @@ fn parse_args() -> Result<Args, String> {
             "--para" => args.para = Some(PathBuf::from(value("--para")?)),
             "--beam" => {
                 let v = value("--beam")?;
-                args.beam = v.parse().map_err(|_| format!("invalid --beam '{v}' (positive integer expected)"))?;
+                args.beam = v
+                    .parse()
+                    .map_err(|_| format!("invalid --beam '{v}' (positive integer expected)"))?;
                 if args.beam == 0 {
                     return Err("--beam must be at least 1".into());
                 }
             }
             "--threads" => {
                 let v = value("--threads")?;
-                args.threads = v.parse().map_err(|_| format!("invalid --threads '{v}' (positive integer expected)"))?;
+                args.threads = v
+                    .parse()
+                    .map_err(|_| format!("invalid --threads '{v}' (positive integer expected)"))?;
                 if args.threads == 0 {
                     return Err("--threads must be at least 1".into());
                 }
@@ -314,7 +335,9 @@ fn parse_args() -> Result<Args, String> {
     args.input = input.ok_or("no input audio given (try --help)")?;
     args.formats = formats.unwrap_or_else(|| vec![Format::Lrc]);
     if args.out.is_some() && args.formats.len() > 1 {
-        return Err("-o/--out can only be used with a single format (use --out-dir for several)".into());
+        return Err(
+            "-o/--out can only be used with a single format (use --out-dir for several)".into(),
+        );
     }
     if args.out.is_some() && args.out_dir.is_some() {
         return Err("-o/--out and --out-dir cannot be used together".into());
@@ -324,7 +347,9 @@ fn parse_args() -> Result<Args, String> {
 
 fn set_input(input: &mut Option<PathBuf>, a: &str) -> Result<(), String> {
     if input.is_some() {
-        return Err(format!("unexpected extra argument '{a}' (only one input file is accepted)"));
+        return Err(format!(
+            "unexpected extra argument '{a}' (only one input file is accepted)"
+        ));
     }
     *input = Some(PathBuf::from(a));
     Ok(())
@@ -366,7 +391,8 @@ fn find_model_dir(args: &Args) -> Result<PathBuf, String> {
         .or_else(|| candidates.iter().find(|c| c.is_dir()))
         .cloned()
         .ok_or_else(|| {
-            "cannot find the model directory; pass --model-dir <dir> or set TINYASR_MODEL_DIR".to_string()
+            "cannot find the model directory; pass --model-dir <dir> or set TINYASR_MODEL_DIR"
+                .to_string()
         })
 }
 
@@ -377,7 +403,11 @@ fn find_model_dir(args: &Args) -> Result<PathBuf, String> {
 /// ffmpeg from PATH, or the copy downloaded by bootstrap.py into `tools/ffmpeg/` (relative to the current
 /// directory or up to four parent folders of the executable).
 fn find_ffmpeg() -> PathBuf {
-    let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    let name = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
     let mut candidates = vec![PathBuf::from("tools").join("ffmpeg").join(name)];
     if let Ok(exe) = std::env::current_exe() {
         let mut dir = exe.parent();
@@ -388,7 +418,10 @@ fn find_ffmpeg() -> PathBuf {
             }
         }
     }
-    candidates.into_iter().find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from("ffmpeg"))
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("ffmpeg"))
 }
 
 fn spawn_ffmpeg(input: &Path) -> Result<std::process::Child, String> {
@@ -396,8 +429,20 @@ fn spawn_ffmpeg(input: &Path) -> Result<std::process::Child, String> {
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
         .arg(input)
         .args([
-            "-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "1", "-ar", "16000", "-acodec", "pcm_f32le", "-f",
-            "f32le", "pipe:1",
+            "-map",
+            "0:a:0",
+            "-vn",
+            "-sn",
+            "-dn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-acodec",
+            "pcm_f32le",
+            "-f",
+            "f32le",
+            "pipe:1",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -417,8 +462,12 @@ fn decode_pcm_all(args: &Args) -> Result<Vec<f32>, String> {
     let mut child = spawn_ffmpeg(&args.input)?;
     let mut stdout = child.stdout.take().expect("piped ffmpeg stdout");
     let mut bytes = Vec::new();
-    stdout.read_to_end(&mut bytes).map_err(|e| format!("reading ffmpeg output failed: {e}"))?;
-    let status = child.wait().map_err(|e| format!("waiting for ffmpeg failed: {e}"))?;
+    stdout
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("reading ffmpeg output failed: {e}"))?;
+    let status = child
+        .wait()
+        .map_err(|e| format!("waiting for ffmpeg failed: {e}"))?;
     if !status.success() {
         let mut err = String::new();
         if let Some(mut se) = child.stderr.take() {
@@ -428,17 +477,31 @@ fn decode_pcm_all(args: &Args) -> Result<Vec<f32>, String> {
         return Err(format!(
             "ffmpeg could not decode '{}'{}",
             args.input.display(),
-            if err.is_empty() { String::new() } else { format!(": {err}") }
+            if err.is_empty() {
+                String::new()
+            } else {
+                format!(": {err}")
+            }
         ));
     }
-    Ok(bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+    Ok(bytes
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect())
 }
 
 /// Spoken language identification with tinylid among the languages that have a `<code>.tzf` model (or the explicit
 /// `--langs` list). Returns the chosen language code and its probability among the candidates.
-fn detect_language(args: &Args, model_dir: &Path, vad_path: &Path) -> Result<(String, f32), String> {
+fn detect_language(
+    args: &Args,
+    model_dir: &Path,
+    vad_path: &Path,
+) -> Result<(String, f32), String> {
     let candidates: Vec<String> = if let Some(list) = &args.langs {
-        list.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+        list.split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
     } else {
         let mut v: Vec<String> = Vec::new();
         if let Ok(rd) = fs::read_dir(model_dir) {
@@ -461,7 +524,10 @@ fn detect_language(args: &Args, model_dir: &Path, vad_path: &Path) -> Result<(St
         return Err("automatic language detection: no <lang>.tzf models found in the model directory (or pass --langs)".into());
     }
 
-    let lid_path = args.tinylid.clone().unwrap_or_else(|| model_dir.join("tinylid.bin"));
+    let lid_path = args
+        .tinylid
+        .clone()
+        .unwrap_or_else(|| model_dir.join("tinylid.bin"));
     if !lid_path.is_file() {
         return Err(format!(
             "tinylid model not found: {}\n  put tinylid.bin in the model directory or pass --tinylid <path>",
@@ -473,14 +539,17 @@ fn detect_language(args: &Args, model_dir: &Path, vad_path: &Path) -> Result<(St
     if pcm.is_empty() {
         return Err("no audio could be decoded from the input".into());
     }
-    let vad_bytes = fs::read(vad_path).map_err(|e| format!("cannot read VAD model {}: {e}", vad_path.display()))?;
+    let vad_bytes = fs::read(vad_path)
+        .map_err(|e| format!("cannot read VAD model {}: {e}", vad_path.display()))?;
     let mut lid = tinyasr::lid::Model::from_file(&lid_path)
         .map_err(|e| format!("failed to load tinylid ({}): {e}", lid_path.display()))?;
-    lid.set_vad(&vad_bytes).map_err(|e| format!("failed to initialise VAD for tinylid: {e}"))?;
+    lid.set_vad(&vad_bytes)
+        .map_err(|e| format!("failed to initialise VAD for tinylid: {e}"))?;
     lid.set_threads(args.threads);
     let refs: Vec<&str> = candidates.iter().map(|s| s.as_str()).collect();
-    lid.detect(&pcm, &refs)
-        .ok_or_else(|| "could not detect the spoken language (no speech found in the audio?)".to_string())
+    lid.detect(&pcm, &refs).ok_or_else(|| {
+        "could not detect the spoken language (no speech found in the audio?)".to_string()
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -492,8 +561,14 @@ struct Recognized {
     duration: f64,
 }
 
-fn recognize(args: &Args, models: &Models, hotwords: &[String], context: &str) -> Result<Recognized, String> {
-    let mut tr = Transcription::new(models, &args.lang, args.beam).map_err(|e| format!("model/language error: {e}"))?;
+fn recognize(
+    args: &Args,
+    models: &Models,
+    hotwords: &[String],
+    context: &str,
+) -> Result<Recognized, String> {
+    let mut tr = Transcription::new(models, &args.lang, args.beam)
+        .map_err(|e| format!("model/language error: {e}"))?;
 
     if !hotwords.is_empty() {
         let refs: Vec<&str> = hotwords.iter().map(|s| s.as_str()).collect();
@@ -517,13 +592,19 @@ fn recognize(args: &Args, models: &Models, hotwords: &[String], context: &str) -
     let mut last_progress = 0.0f32;
 
     loop {
-        let n = stdout.read(&mut buf).map_err(|e| format!("reading ffmpeg output failed: {e}"))?;
+        let n = stdout
+            .read(&mut buf)
+            .map_err(|e| format!("reading ffmpeg output failed: {e}"))?;
         if n == 0 {
             break;
         }
         carry.extend_from_slice(&buf[..n]);
         let full = carry.len() / 4 * 4;
-        pending.extend(carry[..full].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+        pending.extend(
+            carry[..full]
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+        );
         carry.drain(..full);
 
         while pending.len() >= CHUNK {
@@ -549,7 +630,9 @@ fn recognize(args: &Args, models: &Models, hotwords: &[String], context: &str) -
         }
     }
 
-    let status = child.wait().map_err(|e| format!("waiting for ffmpeg failed: {e}"))?;
+    let status = child
+        .wait()
+        .map_err(|e| format!("waiting for ffmpeg failed: {e}"))?;
     if !status.success() {
         let mut err = String::new();
         if let Some(mut se) = child.stderr.take() {
@@ -559,7 +642,11 @@ fn recognize(args: &Args, models: &Models, hotwords: &[String], context: &str) -
         return Err(format!(
             "ffmpeg could not decode '{}'{}",
             args.input.display(),
-            if err.is_empty() { String::new() } else { format!(": {err}") }
+            if err.is_empty() {
+                String::new()
+            } else {
+                format!(": {err}")
+            }
         ));
     }
 
@@ -625,8 +712,11 @@ fn line_chars(words: &[Word]) -> usize {
 
 /// Does the word end a sentence (terminal punctuation, possibly followed by closing quotes/brackets)?
 fn ends_sentence(text: &str) -> bool {
-    let t = text.trim_end_matches(|c: char| matches!(c, '"' | '\'' | '»' | '”' | '’' | ')' | ']' | '}'));
-    t.chars().last().is_some_and(|c| matches!(c, '.' | '!' | '?' | '…' | '。' | '！' | '？' | '؟' | '।'))
+    let t = text
+        .trim_end_matches(|c: char| matches!(c, '"' | '\'' | '»' | '”' | '’' | ')' | ']' | '}'));
+    t.chars()
+        .last()
+        .is_some_and(|c| matches!(c, '.' | '!' | '?' | '…' | '。' | '！' | '？' | '؟' | '।'))
 }
 
 /// Does the word end a clause (punctuation where a line break reads naturally)?
@@ -634,8 +724,14 @@ fn ends_clause(text: &str) -> bool {
     if ends_sentence(text) {
         return true;
     }
-    let t = text.trim_end_matches(|c: char| matches!(c, '"' | '\'' | '»' | '”' | '’' | ')' | ']' | '}'));
-    t.chars().last().is_some_and(|c| matches!(c, ',' | ';' | ':' | '—' | '–' | '-' | '、' | '，' | '；' | '：'))
+    let t = text
+        .trim_end_matches(|c: char| matches!(c, '"' | '\'' | '»' | '”' | '’' | ')' | ']' | '}'));
+    t.chars().last().is_some_and(|c| {
+        matches!(
+            c,
+            ',' | ';' | ':' | '—' | '–' | '-' | '、' | '，' | '；' | '：'
+        )
+    })
 }
 
 /// Group words into lines:
@@ -698,7 +794,9 @@ fn split_long(words: &[Word], max_line: usize, out: &mut Vec<Line>) {
         }
         let total = line_chars(rest);
         if max_line == 0 || total <= max_line || rest.len() < 2 {
-            out.push(Line { words: rest.to_vec() });
+            out.push(Line {
+                words: rest.to_vec(),
+            });
             break;
         }
 
@@ -718,7 +816,9 @@ fn split_long(words: &[Word], max_line: usize, out: &mut Vec<Line>) {
                 continue;
             }
             let right_len = total.saturating_sub(left_len);
-            let pause = (rest[k].start as f64 - rest[k - 1].end as f64).max(0.0).min(2.0);
+            let pause = (rest[k].start as f64 - rest[k - 1].end as f64)
+                .max(0.0)
+                .min(2.0);
             let mut score = pause * 1.5;
             if ends_clause(&rest[k - 1].text) {
                 score += 2.0;
@@ -737,7 +837,9 @@ fn split_long(words: &[Word], max_line: usize, out: &mut Vec<Line>) {
             .or(fallback)
             .unwrap_or(rest.len() - 1)
             .clamp(1, rest.len() - 1);
-        out.push(Line { words: rest[..k].to_vec() });
+        out.push(Line {
+            words: rest[..k].to_vec(),
+        });
         rest = &rest[k..];
     }
 }
@@ -752,22 +854,44 @@ fn shift(t: f64, offset: f64) -> f64 {
 
 fn lrc_stamp(t: f64) -> String {
     let cs = (t.max(0.0) * 100.0).round() as u64;
-    format!("[{:02}:{:02}.{:02}]", cs / 6000, (cs % 6000) / 100, cs % 100)
+    format!(
+        "[{:02}:{:02}.{:02}]",
+        cs / 6000,
+        (cs % 6000) / 100,
+        cs % 100
+    )
 }
 
 fn elrc_stamp(t: f64) -> String {
     let cs = (t.max(0.0) * 100.0).round() as u64;
-    format!("<{:02}:{:02}.{:02}>", cs / 6000, (cs % 6000) / 100, cs % 100)
+    format!(
+        "<{:02}:{:02}.{:02}>",
+        cs / 6000,
+        (cs % 6000) / 100,
+        cs % 100
+    )
 }
 
 fn srt_stamp(t: f64) -> String {
     let ms = (t.max(0.0) * 1000.0).round() as u64;
-    format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, (ms % 3_600_000) / 60_000, (ms % 60_000) / 1000, ms % 1000)
+    format!(
+        "{:02}:{:02}:{:02},{:03}",
+        ms / 3_600_000,
+        (ms % 3_600_000) / 60_000,
+        (ms % 60_000) / 1000,
+        ms % 1000
+    )
 }
 
 fn ass_stamp(t: f64) -> String {
     let cs = (t.max(0.0) * 100.0).round() as u64;
-    format!("{}:{:02}:{:02}.{:02}", cs / 360_000, (cs % 360_000) / 6000, (cs % 6000) / 100, cs % 100)
+    format!(
+        "{}:{:02}:{:02}.{:02}",
+        cs / 360_000,
+        (cs % 360_000) / 6000,
+        (cs % 6000) / 100,
+        cs % 100
+    )
 }
 
 fn lrc_header(args: &Args) -> String {
@@ -836,7 +960,13 @@ fn format_srt(lines: &[Line], offset: f64) -> String {
     for (i, l) in lines.iter().enumerate() {
         let start = shift(l.start(), offset);
         let end = display_end(lines, i, offset);
-        out.push_str(&format!("{}\n{} --> {}\n{}\n\n", i + 1, srt_stamp(start), srt_stamp(end), l.text()));
+        out.push_str(&format!(
+            "{}\n{} --> {}\n{}\n\n",
+            i + 1,
+            srt_stamp(start),
+            srt_stamp(end),
+            l.text()
+        ));
     }
     out
 }
@@ -891,7 +1021,12 @@ fn format_ass(lines: &[Line], offset: f64) -> String {
             }
             text.push_str(&format!("{{\\kf{cs}}}{}", ass_escape(&w.text)));
         }
-        out.push_str(&format!("Dialogue: 0,{},{},Default,,0,0,0,,{}\n", ass_stamp(start), ass_stamp(end), text));
+        out.push_str(&format!(
+            "Dialogue: 0,{},{},Default,,0,0,0,,{}\n",
+            ass_stamp(start),
+            ass_stamp(end),
+            text
+        ));
     }
     out
 }
@@ -924,7 +1059,11 @@ fn json_escape(s: &str) -> String {
 }
 
 fn format_json(lines: &[Line], offset: f64, args: &Args, duration: f64) -> String {
-    let file_name = args.input.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let file_name = args
+        .input
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
     let mut out = String::new();
     out.push_str("{\n");
     out.push_str(&format!("  \"file\": {},\n", json_escape(&file_name)));
@@ -933,7 +1072,10 @@ fn format_json(lines: &[Line], offset: f64, args: &Args, duration: f64) -> Strin
     out.push_str("  \"lines\": [\n");
     for (i, l) in lines.iter().enumerate() {
         out.push_str("    {\n");
-        out.push_str(&format!("      \"start\": {:.2},\n", shift(l.start(), offset)));
+        out.push_str(&format!(
+            "      \"start\": {:.2},\n",
+            shift(l.start(), offset)
+        ));
         out.push_str(&format!("      \"end\": {:.2},\n", shift(l.end(), offset)));
         out.push_str(&format!("      \"text\": {},\n", json_escape(&l.text())));
         out.push_str("      \"words\": [\n");
@@ -948,7 +1090,11 @@ fn format_json(lines: &[Line], offset: f64, args: &Args, duration: f64) -> Strin
             out.push_str(if j + 1 < l.words.len() { ",\n" } else { "\n" });
         }
         out.push_str("      ]\n");
-        out.push_str(if i + 1 < lines.len() { "    },\n" } else { "    }\n" });
+        out.push_str(if i + 1 < lines.len() {
+            "    },\n"
+        } else {
+            "    }\n"
+        });
     }
     out.push_str("  ]\n}\n");
     out
@@ -975,8 +1121,12 @@ fn run() -> Result<(), String> {
         return Err(format!("input file not found: {}", args.input.display()));
     }
 
+    let outputs = output::plan(&args)?;
     let model_dir = find_model_dir(&args)?;
-    let vad_path = args.vad.clone().unwrap_or_else(|| model_dir.join("silero_vad.onnx"));
+    let vad_path = args
+        .vad
+        .clone()
+        .unwrap_or_else(|| model_dir.join("silero_vad.onnx"));
     if !vad_path.is_file() {
         return Err(format!(
             "VAD model not found: {}\n  put silero_vad.onnx in the model directory, or pass --vad <path>",
@@ -993,7 +1143,10 @@ fn run() -> Result<(), String> {
         args.lang = lang;
     }
 
-    let asr_path = args.model.clone().unwrap_or_else(|| model_dir.join(format!("{}.tzf", args.lang)));
+    let asr_path = args
+        .model
+        .clone()
+        .unwrap_or_else(|| model_dir.join(format!("{}.tzf", args.lang)));
     if !asr_path.is_file() {
         return Err(format!(
             "recognizer model not found: {}\n  put {}.tzf in the model directory, or pass --model <path> / --model-dir <dir>",
@@ -1012,16 +1165,20 @@ fn run() -> Result<(), String> {
         p.is_file().then_some(p)
     };
 
-    let mut models = Models::load_file(&asr_path, &vad_path).map_err(|e| format!("failed to load model: {e}"))?;
+    let mut models = Models::load_file(&asr_path, &vad_path)
+        .map_err(|e| format!("failed to load model: {e}"))?;
     if let Some(p) = &para_path {
-        models.set_para_file(Some(p)).map_err(|e| format!("failed to load paragraph model {}: {e}", p.display()))?;
+        models
+            .set_para_file(Some(p))
+            .map_err(|e| format!("failed to load paragraph model {}: {e}", p.display()))?;
     }
     models.set_threads(args.threads);
 
     // hotwords / context
     let mut hotwords = args.hotwords.clone();
     if let Some(f) = &args.hotwords_file {
-        let text = fs::read_to_string(f).map_err(|e| format!("cannot read hotwords file {}: {e}", f.display()))?;
+        let text = fs::read_to_string(f)
+            .map_err(|e| format!("cannot read hotwords file {}: {e}", f.display()))?;
         for line in text.lines() {
             let line = line.trim();
             if !line.is_empty() && !line.starts_with('#') {
@@ -1031,7 +1188,8 @@ fn run() -> Result<(), String> {
     }
     let mut context = args.context.clone().unwrap_or_default();
     if let Some(f) = &args.context_file {
-        let text = fs::read_to_string(f).map_err(|e| format!("cannot read context file {}: {e}", f.display()))?;
+        let text = fs::read_to_string(f)
+            .map_err(|e| format!("cannot read context file {}: {e}", f.display()))?;
         if !context.is_empty() {
             context.push('\n');
         }
@@ -1043,7 +1201,9 @@ fn run() -> Result<(), String> {
     let elapsed = started.elapsed().as_secs_f64();
 
     if rec.words.is_empty() {
-        return Err("no speech was recognized in this audio (silence, music only, or wrong model?)".into());
+        return Err(
+            "no speech was recognized in this audio (silence, music only, or wrong model?)".into(),
+        );
     }
 
     let has_para = para_path.is_some();
@@ -1053,34 +1213,15 @@ fn run() -> Result<(), String> {
     }
     let word_count: usize = lines.iter().map(|l| l.words.len()).sum();
 
-    // outputs
-    let stem = args.input.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "lyrics".into());
-    let dir = args.input.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
-    let mut written: Vec<PathBuf> = Vec::new();
+    let written = output::write_all(&args, outputs, &lines, rec.duration)?;
     let to_stdout = args.out.as_deref() == Some("-");
 
-    for &fmt in &args.formats {
-        let content = render(fmt, &lines, &args, rec.duration);
-        if to_stdout {
-            print!("{content}");
-            continue;
-        }
-        let path: PathBuf = match (&args.out, &args.out_dir) {
-            (Some(o), _) => PathBuf::from(o),
-            (None, Some(d)) => d.join(format!("{stem}{}", fmt.suffix())),
-            (None, None) => dir.join(format!("{stem}{}", fmt.suffix())),
-        };
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() && !parent.exists() {
-                fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-            }
-        }
-        fs::write(&path, content.as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        written.push(path);
-    }
-
     if !args.quiet {
-        let speed = if elapsed > 0.0 { rec.duration / elapsed } else { 0.0 };
+        let speed = if elapsed > 0.0 {
+            rec.duration / elapsed
+        } else {
+            0.0
+        };
         if !to_stdout {
             for p in &written {
                 eprintln!("wrote {}", p.display());
@@ -1094,7 +1235,11 @@ fn run() -> Result<(), String> {
             elapsed,
             speed,
             args.lang,
-            if has_para { "" } else { " · no paragraph model" }
+            if has_para {
+                ""
+            } else {
+                " · no paragraph model"
+            }
         );
     }
     Ok(())
