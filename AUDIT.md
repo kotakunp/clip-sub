@@ -1,5 +1,7 @@
 # Clip-sub project audit
 
+> **Follow-up** — The findings below describe the original checkout. The fixes, regression tests and [deployment guide](DEPLOY.md) are now in the repository. See [validation](README.md#validation) to repeat the checks. The Mac speaker-matching benchmark with 7,200 words and 1,200 segments fell from 1.135 s to 0.015 s in a single rerun. These timings measure grouping alone. Independently labeled real-world recordings remain necessary to assess recognition quality.
+
 Reviewed commit `0b0a2cf` on Apple silicon macOS. The first release priority is to protect original media and active jobs. The next is to make recognition, speaker labels, playback and exported timestamps agree on which audio the user heard.
 
 ## How the pieces fit

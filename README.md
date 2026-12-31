@@ -327,3 +327,35 @@ clip-sub/
 ├─ tinyasr/              vendored https://github.com/dkaraush/tinyasr (src, include, Cargo.toml, 3 model .gz)
 └─ target/release/tinyasr-mn.exe   built by cargo, or copied from bin/ (gitignored)
 ```
+
+## Validation
+
+Build the release binary before running the Python integration suite. The CI workflow also tests the shipped Windows executable and builds the Docker image without publishing it.
+
+```sh
+cargo test --locked
+cargo test --manifest-path tinyasr/Cargo.toml
+cargo build --release --locked
+python bootstrap.py --check
+python -m unittest discover -s tests -v
+node --test tests/browser.test.cjs
+python -m pip install playwright==1.66.1
+CHROME_CHANNEL=chrome python tests/e2e.py
+```
+
+The browser test needs Chrome. On PowerShell set `$env:CHROME_CHANNEL = "chrome"` before running the script.
+
+### Measuring quality on private clips
+
+Run `python tools/evaluate.py` to measure the bundled demo. To evaluate a recording with independent annotations, run `python tools/evaluate.py clip.mp4 --reference reference.json`. Optional `--lang mn` and `--track 1` select the language and second audio track. Evaluation uses temporary output and the local models. Keep private recordings and references outside version control.
+
+Use a short reference per clip with times in seconds. The example below illustrates the schema.
+
+```json
+{"turns":[
+  {"speaker":"a","start":0.5,"end":1.9,"text":"Сайн уу"},
+  {"speaker":"b","start":2.1,"end":3.5,"text":"Hello there"}
+]}
+```
+
+Use consented speech in both languages, separate game and chat tracks, overlapping speakers, language switches and isolated vocals. The demo alone cannot estimate real-world accuracy. Reported WER and CER are fractions. Turn pairs are matched greedily by greatest positive overlap. Onset error covers matched pairs, while speaker accuracy counts unmatched labeled turns as misses and optimizes one-to-one anonymous speaker labels. Leave out `speaker` for unlabelled turns. Up to ten speakers are supported in a reference comparison. On Unix the worker and largest child peak memory figures are separate high-water marks.
