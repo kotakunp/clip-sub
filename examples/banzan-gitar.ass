@@ -1,0 +1,28 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,80,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,1,2,60,60,80,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:27.56,0:00:30.63,Default,,0,0,0,,{\kf76}Өвлөн {\kf96}чөлөөний {\kf80}наран {\kf55}доор
+Dialogue: 0,0:00:31.04,0:00:35.55,Default,,0,0,0,,{\kf64}үнэгэн {\kf96}зайлтай {\kf76}охин {\kf84}чи {\kf92}үүрдийн {\kf39}намайг
+Dialogue: 0,0:00:35.96,0:00:40.51,Default,,0,0,0,,{\kf80}орхио {\kf128}юу {\kf64}өөр {\kf80}хүнтэй {\kf64}учраа {\kf39}юу?
+Dialogue: 0,0:01:14.92,0:01:17.31,Default,,0,0,0,,{\kf72}Айлаас {\kf96}модны {\kf71}мөчир
+Dialogue: 0,0:01:18.24,0:01:20.51,Default,,0,0,0,,{\kf76}хайртай {\kf112}түүнийгээ {\kf39}хүлээн
+Dialogue: 0,0:01:21.60,0:01:23.75,Default,,0,0,0,,{\kf32}харах {\kf16}нь {\kf48}уу {\kf80}гээд {\kf39}бодсон
+Dialogue: 0,0:01:24.16,0:01:28.07,Default,,0,0,0,,{\kf64}чинь {\kf96}хажуугаар {\kf112}захиалцад {\kf119}өнгөрөөлөө.
+Dialogue: 0,0:01:28.40,0:01:31.23,Default,,0,0,0,,{\kf84}Хархнуу {\kf80}гээд {\kf80}бодсон {\kf39}чинь
+Dialogue: 0,0:01:31.72,0:01:34.75,Default,,0,0,0,,{\kf88}хажуугаар {\kf96}цахилцээд {\kf119}өнгөрөөлөө.
+Dialogue: 0,0:01:52.12,0:01:54.99,Default,,0,0,0,,{\kf72}Хэлсэн {\kf80}үгнээсээ {\kf96}няцан {\kf39}чи
+Dialogue: 0,0:01:55.40,0:02:00.27,Default,,0,0,0,,{\kf144}амааснаас {\kf32}ав {\kf80}буцан {\kf80}чи {\kf80}ахиад {\kf71}гуйхгүй
+Dialogue: 0,0:02:00.52,0:02:04.91,Default,,0,0,0,,{\kf80}чамайг {\kf96}би {\kf64}амьдралд {\kf112}дахиад {\kf87}алдахгүй
+Dialogue: 0,0:02:05.64,0:02:08.11,Default,,0,0,0,,{\kf96}намжааж {\kf80}үгийн {\kf71}алдад
+Dialogue: 0,0:02:39.36,0:02:42.31,Default,,0,0,0,,{\kf80}Насан {\kf96}туршийн {\kf80}хонио {\kf39}гээд
+Dialogue: 0,0:02:42.72,0:02:45.67,Default,,0,0,0,,{\kf80}найдвартай {\kf96}хүнээ {\kf119}сонгоорой.

@@ -1,0 +1,175 @@
+{
+  "file": "Banzan gitar vocal  (Dry) (Mel-RoFormer De-reverb by anvuew).mp3",
+  "lang": "mn",
+  "duration": 175.24,
+  "lines": [
+    {
+      "start": 27.56,
+      "end": 30.28,
+      "text": "Өвлөн чөлөөний наран доор",
+      "words": [
+        {"text": "Өвлөн", "start": 27.56, "end": 28.04, "join": false},
+        {"text": "чөлөөний", "start": 28.32, "end": 29.00, "join": false},
+        {"text": "наран", "start": 29.28, "end": 29.80, "join": false},
+        {"text": "доор", "start": 30.08, "end": 30.28, "join": false}
+      ]
+    },
+    {
+      "start": 31.04,
+      "end": 35.20,
+      "text": "үнэгэн зайлтай охин чи үүрдийн намайг",
+      "words": [
+        {"text": "үнэгэн", "start": 31.04, "end": 31.40, "join": false},
+        {"text": "зайлтай", "start": 31.68, "end": 32.36, "join": false},
+        {"text": "охин", "start": 32.64, "end": 32.68, "join": false},
+        {"text": "чи", "start": 33.40, "end": 33.44, "join": false},
+        {"text": "үүрдийн", "start": 34.24, "end": 34.72, "join": false},
+        {"text": "намайг", "start": 35.16, "end": 35.20, "join": false}
+      ]
+    },
+    {
+      "start": 35.96,
+      "end": 40.16,
+      "text": "орхио юу өөр хүнтэй учраа юу?",
+      "words": [
+        {"text": "орхио", "start": 35.96, "end": 36.48, "join": false},
+        {"text": "юу", "start": 36.76, "end": 36.80, "join": false},
+        {"text": "өөр", "start": 38.04, "end": 38.08, "join": false},
+        {"text": "хүнтэй", "start": 38.68, "end": 38.72, "join": false},
+        {"text": "учраа", "start": 39.48, "end": 39.84, "join": false},
+        {"text": "юу?", "start": 40.12, "end": 40.16, "join": false}
+      ]
+    },
+    {
+      "start": 74.92,
+      "end": 76.96,
+      "text": "Айлаас модны мөчир",
+      "words": [
+        {"text": "Айлаас", "start": 74.92, "end": 75.36, "join": false},
+        {"text": "модны", "start": 75.64, "end": 76.16, "join": false},
+        {"text": "мөчир", "start": 76.60, "end": 76.96, "join": false}
+      ]
+    },
+    {
+      "start": 78.24,
+      "end": 80.16,
+      "text": "хайртай түүнийгээ хүлээн",
+      "words": [
+        {"text": "хайртай", "start": 78.24, "end": 78.56, "join": false},
+        {"text": "түүнийгээ", "start": 79.00, "end": 79.68, "join": false},
+        {"text": "хүлээн", "start": 80.12, "end": 80.16, "join": false}
+      ]
+    },
+    {
+      "start": 81.60,
+      "end": 83.40,
+      "text": "харах нь уу гээд бодсон",
+      "words": [
+        {"text": "харах", "start": 81.60, "end": 81.64, "join": false},
+        {"text": "нь", "start": 81.92, "end": 82.08, "join": false},
+        {"text": "уу", "start": 82.08, "end": 82.12, "join": false},
+        {"text": "гээд", "start": 82.56, "end": 82.60, "join": false},
+        {"text": "бодсон", "start": 83.36, "end": 83.40, "join": false}
+      ]
+    },
+    {
+      "start": 84.16,
+      "end": 87.72,
+      "text": "чинь хажуугаар захиалцад өнгөрөөлөө.",
+      "words": [
+        {"text": "чинь", "start": 84.16, "end": 84.20, "join": false},
+        {"text": "хажуугаар", "start": 84.80, "end": 85.32, "join": false},
+        {"text": "захиалцад", "start": 85.76, "end": 86.60, "join": false},
+        {"text": "өнгөрөөлөө.", "start": 86.88, "end": 87.72, "join": false}
+      ]
+    },
+    {
+      "start": 88.40,
+      "end": 90.88,
+      "text": "Хархнуу гээд бодсон чинь",
+      "words": [
+        {"text": "Хархнуу", "start": 88.40, "end": 88.96, "join": false},
+        {"text": "гээд", "start": 89.24, "end": 89.28, "join": false},
+        {"text": "бодсон", "start": 90.04, "end": 90.08, "join": false},
+        {"text": "чинь", "start": 90.84, "end": 90.88, "join": false}
+      ]
+    },
+    {
+      "start": 91.72,
+      "end": 94.40,
+      "text": "хажуугаар цахилцээд өнгөрөөлөө.",
+      "words": [
+        {"text": "хажуугаар", "start": 91.72, "end": 92.16, "join": false},
+        {"text": "цахилцээд", "start": 92.60, "end": 93.28, "join": false},
+        {"text": "өнгөрөөлөө.", "start": 93.56, "end": 94.40, "join": false}
+      ]
+    },
+    {
+      "start": 112.12,
+      "end": 114.64,
+      "text": "Хэлсэн үгнээсээ няцан чи",
+      "words": [
+        {"text": "Хэлсэн", "start": 112.12, "end": 112.40, "join": true},
+        {"text": "үгнээсээ", "start": 112.84, "end": 113.64, "join": false},
+        {"text": "няцан", "start": 113.64, "end": 114.32, "join": false},
+        {"text": "чи", "start": 114.60, "end": 114.64, "join": false}
+      ]
+    },
+    {
+      "start": 115.40,
+      "end": 119.92,
+      "text": "амааснаас ав буцан чи ахиад гуйхгүй",
+      "words": [
+        {"text": "амааснаас", "start": 115.40, "end": 116.24, "join": false},
+        {"text": "ав", "start": 116.84, "end": 116.88, "join": false},
+        {"text": "буцан", "start": 117.16, "end": 117.68, "join": false},
+        {"text": "чи", "start": 117.96, "end": 118.00, "join": false},
+        {"text": "ахиад", "start": 118.76, "end": 118.96, "join": false},
+        {"text": "гуйхгүй", "start": 119.56, "end": 119.92, "join": false}
+      ]
+    },
+    {
+      "start": 120.52,
+      "end": 124.56,
+      "text": "чамайг би амьдралд дахиад алдахгүй",
+      "words": [
+        {"text": "чамайг", "start": 120.52, "end": 120.56, "join": false},
+        {"text": "би", "start": 121.32, "end": 121.36, "join": false},
+        {"text": "амьдралд", "start": 122.28, "end": 122.92, "join": false},
+        {"text": "дахиад", "start": 122.92, "end": 122.96, "join": false},
+        {"text": "алдахгүй", "start": 124.04, "end": 124.56, "join": false}
+      ]
+    },
+    {
+      "start": 125.64,
+      "end": 127.76,
+      "text": "намжааж үгийн алдад",
+      "words": [
+        {"text": "намжааж", "start": 125.64, "end": 126.16, "join": false},
+        {"text": "үгийн", "start": 126.60, "end": 126.80, "join": false},
+        {"text": "алдад", "start": 127.40, "end": 127.76, "join": false}
+      ]
+    },
+    {
+      "start": 159.36,
+      "end": 161.96,
+      "text": "Насан туршийн хонио гээд",
+      "words": [
+        {"text": "Насан", "start": 159.36, "end": 159.56, "join": false},
+        {"text": "туршийн", "start": 160.16, "end": 160.68, "join": false},
+        {"text": "хонио", "start": 161.12, "end": 161.48, "join": false},
+        {"text": "гээд", "start": 161.92, "end": 161.96, "join": false}
+      ]
+    },
+    {
+      "start": 162.72,
+      "end": 165.32,
+      "text": "найдвартай хүнээ сонгоорой.",
+      "words": [
+        {"text": "найдвартай", "start": 162.72, "end": 163.24, "join": false},
+        {"text": "хүнээ", "start": 163.52, "end": 163.88, "join": false},
+        {"text": "сонгоорой.", "start": 164.48, "end": 165.32, "join": false}
+      ]
+    }
+  ]
+}

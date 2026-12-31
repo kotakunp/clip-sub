@@ -1,0 +1,18 @@
+[package]
+name = "tinyasr-mn"
+version = "0.1.0"
+edition = "2024"
+description = "Karaoke / timed-lyrics generator for Mongolian songs, powered by TinyASR (mn)"
+license = "Apache-2.0"
+
+[[bin]]
+name = "tinyasr-mn"
+path = "src/main.rs"
+
+[dependencies]
+tinyasr = { path = "tinyasr" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

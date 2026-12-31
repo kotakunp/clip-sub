@@ -1,0 +1,20 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,80,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,1,2,60,60,80,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:27.04,0:00:29.87,Default,,0,0,0,,{\kf68}Ухаангүй {\kf96}хайртай {\kf80}чамдаа {\kf39}би
+Dialogue: 0,0:00:30.12,0:00:32.43,Default,,0,0,0,,{\kf32}нэг {\kf32}л {\kf48}сонин {\kf80}дасчих {\kf39}юу.
+Dialogue: 0,0:00:33.92,0:00:38.79,Default,,0,0,0,,{\kf64}Улсын {\kf104}оргиол {\kf24}цас {\kf160}мөсөөнд {\kf64}цагаан {\kf71}өнгөөр
+Dialogue: 0,0:00:39.04,0:00:44.63,Default,,0,0,0,,{\kf80}хорвогч {\kf96}эмч {\kf64}удахгүй {\kf48}ёс {\kf148}олигдох {\kf123}мөчирнээ
+Dialogue: 0,0:01:53.84,0:01:57.39,Default,,0,0,0,,{\kf108}Жаргалаар {\kf96}дүүрэн {\kf64}чиний {\kf48}царай {\kf39}тэнд
+Dialogue: 0,0:02:00.00,0:02:02.15,Default,,0,0,0,,{\kf32}хүслийг {\kf48}минь {\kf96}чи {\kf39}эзэндээ
+Dialogue: 0,0:02:08.00,0:02:08.39,Default,,0,0,0,,{\kf39}шийд.
