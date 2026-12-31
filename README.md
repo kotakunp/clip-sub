@@ -179,7 +179,7 @@ provides the binary at `target/release/tinyasr-mn.exe` (built with cargo, or cop
 
 # Enhanced LRC with metadata and known names/words as context hints
 .\target\release\tinyasr-mn.exe vocals.flac -f elrc --title "Дууны нэр" --artist "Дууч" `
-    --hotword "Улаанбаатар" --context "Дууны нэр: ...; Дууч: ..."
+    --hotword "Улаанбаатар"
 
 # Detect English vs Mongolian automatically, then transcribe
 .\target\release\tinyasr-mn.exe clip.mp4 --lang auto -f srt
@@ -187,6 +187,8 @@ provides the binary at `target/release/tinyasr-mn.exe` (built with cargo, or cop
 
 Run `tinyasr-mn --help` for the full option list. Language options: `--lang <code>` (default `mn`), `--lang auto`
 (pick among the `<code>.tzf` models present in the model dir, or `--langs en,mn`), `--tinylid <path>`.
+
+Existing exports require `--force` to replace. The source media is always protected. Choose either hotwords or free-text context per run. Use `--audio-track 1` for the second audio stream.
 
 ### Tips for good karaoke lyrics
 

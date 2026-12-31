@@ -36,13 +36,8 @@ def extract_text(path: Path) -> str:
         out = []
         for block in re.split(r"\n\s*\n", text):
             lines = [l.strip() for l in block.splitlines() if l.strip()]
-            keep = []
-            for l in lines:
-                if "-->" in l:
-                    continue
-                if l.isdigit() and not keep:
-                    continue
-                keep.append(l)
+            timing = next((i for i, line in enumerate(lines) if "-->" in line), None)
+            keep = lines if timing is None else lines[timing + 1:]
             if keep:
                 out.append("\n".join(keep))
         return "\n".join(out)

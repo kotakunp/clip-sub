@@ -88,8 +88,10 @@ pub fn speech(args: &Args, lid: &tinyasr::lid::Model) -> Result<Vec<f32>, String
                 return Ok(false);
             }
             let pcm: Vec<_> = bytes
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
                 .collect();
             for (start, end) in lid.speech_ranges(&pcm).ok_or("VAD is unavailable")? {
                 speech.extend_from_slice(&pcm[start..end.min(start + LIMIT - speech.len())]);

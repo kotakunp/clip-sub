@@ -25,3 +25,24 @@ fn rejects_all_collisions_before_decoding() {
     assert_eq!(fs::read(edited).unwrap(), b"captions");
     assert!(!dir.path().join("test.txt").exists());
 }
+
+#[test]
+fn invalid_options_fail_before_reading_input() {
+    for options in [
+        vec!["--offset", "inf"],
+        vec!["--gap", "NaN"],
+        vec!["--context", "text", "--hotword", "word"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tinyasr-mn"))
+            .arg("missing.wav")
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let err = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            err.contains("finite") || err.contains("either hotwords"),
+            "{err}"
+        );
+    }
+}

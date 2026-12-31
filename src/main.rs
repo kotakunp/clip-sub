@@ -343,6 +343,17 @@ fn parse_args() -> Result<Args, String> {
         }
     }
 
+    if !args.offset.is_finite() || !args.gap.is_finite() {
+        return Err("offset and gap must be finite".into());
+    }
+    if (!args.hotwords.is_empty() || args.hotwords_file.is_some())
+        && (args.context.is_some() || args.context_file.is_some())
+    {
+        return Err("choose either hotwords or context, not both".into());
+    }
+    if args.pcm && args.track != 0 {
+        return Err("raw PCM has only one audio track".into());
+    }
     args.input = input.ok_or("no input audio given (try --help)")?;
     args.formats = formats.unwrap_or_else(|| vec![Format::Lrc]);
     if args.out.is_some() && args.formats.len() > 1 {
@@ -374,17 +385,19 @@ fn find_model_dir(args: &Args) -> Result<PathBuf, String> {
     if let Some(d) = &args.model_dir {
         return Ok(d.clone());
     }
-    if let Some(m) = &args.model {
-        if let Some(p) = m.parent() {
-            if p.is_dir() {
-                return Ok(p.to_path_buf());
-            }
-        }
+    if let Some(p) = args
+        .model
+        .as_deref()
+        .and_then(Path::parent)
+        .filter(|p| p.is_dir())
+    {
+        return Ok(p.to_owned());
     }
-    if let Ok(d) = std::env::var("TINYASR_MODEL_DIR") {
-        if !d.is_empty() && Path::new(&d).is_dir() {
-            return Ok(PathBuf::from(d));
-        }
+    if let Ok(d) = std::env::var("TINYASR_MODEL_DIR")
+        && !d.is_empty()
+        && Path::new(&d).is_dir()
+    {
+        return Ok(PathBuf::from(d));
     }
     let mut candidates = vec![PathBuf::from("models")];
     if let Ok(exe) = std::env::current_exe() {
@@ -452,12 +465,12 @@ fn detect_language(
         if let Ok(rd) = fs::read_dir(model_dir) {
             for entry in rd.flatten() {
                 let p = entry.path();
-                if p.extension().and_then(|s| s.to_str()) == Some("tzf") {
-                    if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-                        // plain language codes only, so multi-language packs like en-ru-uk are skipped
-                        if stem.len() <= 3 && stem.chars().all(|c| c.is_ascii_alphabetic()) {
-                            v.push(stem.to_string());
-                        }
+                if p.extension().and_then(|s| s.to_str()) == Some("tzf")
+                    && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
+                {
+                    // plain language codes only, so multi-language packs like en-ru-uk are skipped
+                    if stem.len() <= 3 && stem.chars().all(|c| c.is_ascii_alphabetic()) {
+                        v.push(stem.to_string());
                     }
                 }
             }
@@ -543,15 +556,17 @@ fn recognize(
             let full = carry.len() / 4 * 4;
             pending.extend(
                 carry[..full]
-                    .chunks_exact(4)
-                    .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|b| f32::from_le_bytes(*b)),
             );
             carry.drain(..full);
 
             while pending.len() >= CHUNK {
                 let block: Vec<f32> = pending.drain(..CHUNK).collect();
                 tr.push(&block);
-                while let Some(piece) = tr.next() {
+                for piece in tr.by_ref() {
                     words.extend(piece);
                 }
                 if progress {
@@ -566,7 +581,7 @@ fn recognize(
         }
         if !pending.is_empty() {
             tr.push(&pending);
-            while let Some(piece) = tr.next() {
+            for piece in tr.by_ref() {
                 words.extend(piece);
             }
         }
@@ -577,7 +592,7 @@ fn recognize(
         Ok(false)
     })?;
     tr.finish();
-    while let Some(piece) = tr.next() {
+    for piece in tr.by_ref() {
         words.extend(piece);
     }
     if progress {
@@ -638,8 +653,7 @@ fn line_chars(words: &[Word]) -> usize {
 
 /// Does the word end a sentence (terminal punctuation, possibly followed by closing quotes/brackets)?
 fn ends_sentence(text: &str) -> bool {
-    let t = text
-        .trim_end_matches(|c: char| matches!(c, '"' | '\'' | '»' | '”' | '’' | ')' | ']' | '}'));
+    let t = text.trim_end_matches(['"', '\'', '»', '”', '’', ')', ']', '}']);
     t.chars()
         .last()
         .is_some_and(|c| matches!(c, '.' | '!' | '?' | '…' | '。' | '！' | '？' | '؟' | '।'))
@@ -650,8 +664,7 @@ fn ends_clause(text: &str) -> bool {
     if ends_sentence(text) {
         return true;
     }
-    let t = text
-        .trim_end_matches(|c: char| matches!(c, '"' | '\'' | '»' | '”' | '’' | ')' | ']' | '}'));
+    let t = text.trim_end_matches(['"', '\'', '»', '”', '’', ')', ']', '}']);
     t.chars().last().is_some_and(|c| {
         matches!(
             c,
@@ -742,9 +755,7 @@ fn split_long(words: &[Word], max_line: usize, out: &mut Vec<Line>) {
                 continue;
             }
             let right_len = total.saturating_sub(left_len);
-            let pause = (rest[k].start as f64 - rest[k - 1].end as f64)
-                .max(0.0)
-                .min(2.0);
+            let pause = (rest[k].start as f64 - rest[k - 1].end as f64).clamp(0.0, 2.0);
             let mut score = pause * 1.5;
             if ends_clause(&rest[k - 1].text) {
                 score += 2.0;
@@ -864,6 +875,57 @@ fn format_elrc(lines: &[Line], offset: f64, args: &Args) -> String {
         out.push('\n');
     }
     out
+}
+
+// ASS and LRC store centiseconds. Coalesce coincident starts at that precision.
+fn trim_cues(lines: &mut Vec<Line>, offset: f64) {
+    let mut out: Vec<Line> = Vec::with_capacity(lines.len());
+    for mut line in lines.drain(..) {
+        if offset < 0.0 {
+            line.words.retain(|w| w.end as f64 + offset > 0.);
+        }
+        if line.words.is_empty() {
+            continue;
+        }
+        if let Some(last) = out.last_mut()
+            && (shift(line.start(), offset) * 100.).round()
+                <= (shift(last.start(), offset) * 100.).round()
+        {
+            last.words.append(&mut line.words);
+        } else {
+            out.push(line);
+        }
+    }
+    *lines = out;
+}
+
+#[test]
+fn negative_offsets_trim_before_rounding() {
+    let word = |start, end| Word {
+        text: "abc".to_owned(),
+        start,
+        end,
+        join: false,
+    };
+    let mut lines = vec![
+        Line {
+            words: vec![word(1., 2.)],
+        },
+        Line {
+            words: vec![word(2., 2.5), word(2.5, 3.1)],
+        },
+        Line {
+            words: vec![word(3.001, 3.5)],
+        },
+        Line {
+            words: vec![word(4., 5.)],
+        },
+    ];
+    trim_cues(&mut lines, -3.);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].words.len(), 2);
+    assert_eq!(shift(lines[0].start(), -3.), 0.);
+    assert!(display_end(&lines, 0, -3.) <= shift(lines[1].start(), -3.));
 }
 
 /// Display end of a line: its last word's end plus a short hold, never overlapping the next line.
@@ -1133,7 +1195,8 @@ fn run() -> Result<(), String> {
     }
 
     let has_para = para_path.is_some();
-    let lines = build_lines(&rec.words, has_para, args.max_line, args.gap);
+    let mut lines = build_lines(&rec.words, has_para, args.max_line, args.gap);
+    trim_cues(&mut lines, args.offset);
     if lines.is_empty() {
         return Err("no lyric lines were produced from the recognized words".into());
     }

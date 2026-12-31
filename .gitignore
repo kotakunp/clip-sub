@@ -11,3 +11,4 @@ __pycache__/
 *.pyc
 /tinyasr/target/
 /tinyasr/Cargo.lock
+.DS_Store
