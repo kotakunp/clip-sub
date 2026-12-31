@@ -1,3 +1,6 @@
+import json
+import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -43,6 +46,20 @@ class WhisperBackend(unittest.TestCase):
         self.assertEqual(result["lang"], "mn")
         self.assertEqual(result["duration"], 32.0)
         self.assertTrue(all(words[i]["start"] <= words[i + 1]["start"] for i in range(len(words) - 1)))
+
+    def test_generation_config_is_restored_from_model_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "generation_config.json").write_text(json.dumps({
+                "_from_model_config": True, "no_timestamps_token_id": 47579, "language": "mn",
+                "task": "transcribe", "lang_to_id": {"<|mn|>": 47529},
+                "task_to_id": {"transcribe": 47575, "translate": 47574}, "transformers_version": "4.57.6"}))
+            pipe = types.SimpleNamespace(model=types.SimpleNamespace(name_or_path=tmp))
+            gen = types.SimpleNamespace()
+            server._apply_whisper_generation_config(pipe, gen)
+            self.assertEqual(gen.no_timestamps_token_id, 47579)
+            self.assertEqual(gen.language, "mn")
+            self.assertEqual(gen.lang_to_id, {"<|mn|>": 47529})
+            self.assertFalse(hasattr(gen, "_from_model_config"))
 
     def test_backend_routes_mongolian_to_whisper_and_english_to_tinyasr(self):
         old_backend = server.ASR_BACKEND

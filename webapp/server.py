@@ -358,6 +358,7 @@ def _whisper_pipe():
         try:
             pipe = pipeline("automatic-speech-recognition", model=WHISPER_MODEL, dtype=torch.float32)
             gen = pipe.model.generation_config
+            _apply_whisper_generation_config(pipe, gen)
             if not getattr(gen, "alignment_heads", None):
                 cfg = pipe.model.config
                 if getattr(cfg, "d_model", 0) == 1280 and getattr(cfg, "decoder_layers", 0) == 32:
@@ -366,6 +367,34 @@ def _whisper_pipe():
         except Exception as e:
             raise PipelineError(f"Could not load the Whisper model '{WHISPER_MODEL}': {e}") from e
     return _WHISPER_PIPE
+
+
+def _apply_whisper_generation_config(pipe, gen) -> None:
+    """Restore generation_config.json fields that Transformers drops when `_from_model_config` is set.
+
+    Some fine-tunes (e.g. BuzzASR/mongolian) ship `_from_model_config: true`; Transformers 5 then loads an
+    almost-empty generation config missing `no_timestamps_token_id`, `lang_to_id`, etc. Re-read the source JSON.
+    """
+    try:
+        model_id = getattr(pipe.model, "name_or_path", None) or WHISPER_MODEL
+        model_path = Path(model_id)
+        path = model_path / "generation_config.json" if model_path.is_dir() else None
+        if path is None or not path.is_file():
+            from huggingface_hub import hf_hub_download
+            try:
+                path = Path(hf_hub_download(model_id, "generation_config.json", local_files_only=True))
+            except Exception:
+                path = Path(hf_hub_download(model_id, "generation_config.json"))
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    for key, value in raw.items():
+        if key.startswith("_") or key == "transformers_version":
+            continue
+        try:
+            setattr(gen, key, value)
+        except Exception:
+            pass
 
 
 _WORD_PUNCT = ",.!?;:%)]}»”’…"
