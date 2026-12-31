@@ -23,7 +23,8 @@ The hosted service receives uploaded audio and video. Use it only with trusted p
 | CLIP_RETENTION_SECONDS | 1800 | Inactivity period for results, errors and track selection |
 | CLIP_THREADS | 4 | CPU threads for recognition and speaker detection |
 | CLIP_ASR_BACKEND | whisper | `tinyasr` (tiny/fast, all languages) or `whisper` (Mongolian uses a larger Whisper fine-tune; English and language auto-detection still use TinyASR) |
-| CLIP_WHISPER_MODEL | Blgn94/whisper-large-v3-turbo-mn-lora | Hugging Face model ID or local path for the Whisper backend. `BuzzASR/mongolian` (large-v3, ~3 GB, slower on CPU) is more accurate. The build prefetches it into `HF_HOME=/opt/hf`; changing the model later downloads it on first use |
+| CLIP_WHISPER_MODEL | Blgn94/whisper-large-v3-turbo-mn-lora | Default Hugging Face model ID or local path for the Whisper backend. `BuzzASR/mongolian` (large-v3, ~3 GB, slower on CPU) is more accurate. The build prefetches it into `HF_HOME=/opt/hf`; changing the model later downloads it on first use |
+| CLIP_WHISPER_MODELS | (empty) | Comma-separated extra Whisper models offered in the web app model dropdown and prefetched at build time (e.g. `BuzzASR/mongolian`). The default `CLIP_WHISPER_MODEL` is always included |
 | HF_HOME | /opt/hf | Hugging Face cache directory shared by the image build and the runtime |
 
 The Whisper backend needs `requirements-whisper.txt` (CPU-only PyTorch + Transformers, ~200 MB on disk plus the model). Run `pip install -r requirements-whisper.txt` locally, or use the Docker image which installs it and prefetches the configured model. `GET /api/health` reports `asr`, `whisper` and `whisper_model`; readiness fails if the Whisper backend is selected but the packages are missing.

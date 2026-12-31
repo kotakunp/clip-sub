@@ -16,6 +16,7 @@ CLIP_RETENTION_SECONDS = "1800"
 CLIP_THREADS = "4"
 CLIP_ASR_BACKEND = "whisper"
 CLIP_WHISPER_MODEL = "Blgn94/whisper-large-v3-turbo-mn-lora"
+CLIP_WHISPER_MODELS = "BuzzASR/mongolian"
 HF_HOME = "/opt/hf"
 
 [phases.setup]

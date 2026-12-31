@@ -65,6 +65,17 @@ PASSWORD = os.environ.pop("CLIP_PASSWORD", "")
 # "tinyasr" (fast, tiny) or "whisper" (larger Mongolian Whisper fine-tune via transformers).
 ASR_BACKEND = (os.environ.get("CLIP_ASR_BACKEND") or "tinyasr").strip().lower()
 WHISPER_MODEL = os.environ.get("CLIP_WHISPER_MODEL") or "Blgn94/whisper-large-v3-turbo-mn-lora"
+WHISPER_MODELS: list[str] = []
+for _m in (os.environ.get("CLIP_WHISPER_MODELS") or "").split(","):
+    _m = _m.strip()
+    if _m and _m not in WHISPER_MODELS:
+        WHISPER_MODELS.append(_m)
+if WHISPER_MODEL not in WHISPER_MODELS:
+    WHISPER_MODELS.insert(0, WHISPER_MODEL)
+MODEL_LABELS = {
+    "Blgn94/whisper-large-v3-turbo-mn-lora": "Whisper turbo — Mongolian (fast)",
+    "BuzzASR/mongolian": "BuzzASR large-v3 — Mongolian (accurate)",
+}
 MEDIA_INPUT = ["-protocol_whitelist", "file,pipe", "-format_whitelist",
                "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts,asf,flv,mp3,wav,flac,ogg,aac,opus,aiff,ac3,ape,wv,caf,amr"]
 DIAR_DIR = MODELS / "diarization"
@@ -121,7 +132,7 @@ JOBS_LOCK = threading.Lock()
 QUEUE: "queue.Queue[str]" = queue.Queue()
 _DIARIZER = None
 _DIARIZER_THRESHOLD = None
-_WHISPER_PIPE = None
+_WHISPER_PIPES: dict[str, object] = {}
 _WHISPER_LOCK = threading.Lock()
 WHISPER_WINDOW = 28.0  # seconds of audio per Whisper pass (below Whisper's 30 s training length)
 WHISPER_HOP = 24.0     # step between passes; the 4 s overlap is stitched by matching words
@@ -340,14 +351,20 @@ def _whisper_available() -> bool:
             importlib.util.find_spec("torch") is not None)
 
 
-def _whisper_pipe():
-    """Lazily load the configured Hugging Face Whisper model (cached for the process)."""
-    global _WHISPER_PIPE
-    if _WHISPER_PIPE is not None:
-        return _WHISPER_PIPE
+def _model_label(model_id: str) -> str:
+    return MODEL_LABELS.get(model_id, model_id.rstrip("/").split("/")[-1])
+
+
+def _whisper_pipe(model_id: str | None = None):
+    """Lazily load a Hugging Face Whisper model (cached per model id for the process)."""
+    model_id = model_id or WHISPER_MODEL
+    pipe = _WHISPER_PIPES.get(model_id)
+    if pipe is not None:
+        return pipe
     with _WHISPER_LOCK:
-        if _WHISPER_PIPE is not None:
-            return _WHISPER_PIPE
+        pipe = _WHISPER_PIPES.get(model_id)
+        if pipe is not None:
+            return pipe
         try:
             import torch
             from transformers import pipeline
@@ -356,27 +373,27 @@ def _whisper_pipe():
                                 "or switch CLIP_ASR_BACKEND back to tinyasr.") from e
         torch.set_num_threads(max(1, THREADS))
         try:
-            pipe = pipeline("automatic-speech-recognition", model=WHISPER_MODEL, dtype=torch.float32)
+            pipe = pipeline("automatic-speech-recognition", model=model_id, dtype=torch.float32)
             gen = pipe.model.generation_config
-            _apply_whisper_generation_config(pipe, gen)
+            _apply_whisper_generation_config(pipe, gen, model_id)
             if not getattr(gen, "alignment_heads", None):
                 cfg = pipe.model.config
                 if getattr(cfg, "d_model", 0) == 1280 and getattr(cfg, "decoder_layers", 0) == 32:
                     gen.alignment_heads = WHISPER_LARGE_V3_HEADS
-            _WHISPER_PIPE = pipe
+            _WHISPER_PIPES[model_id] = pipe
         except Exception as e:
-            raise PipelineError(f"Could not load the Whisper model '{WHISPER_MODEL}': {e}") from e
-    return _WHISPER_PIPE
+            raise PipelineError(f"Could not load the Whisper model '{model_id}': {e}") from e
+    return _WHISPER_PIPES[model_id]
 
 
-def _apply_whisper_generation_config(pipe, gen) -> None:
+def _apply_whisper_generation_config(pipe, gen, model_id: str | None = None) -> None:
     """Restore generation_config.json fields that Transformers drops when `_from_model_config` is set.
 
     Some fine-tunes (e.g. BuzzASR/mongolian) ship `_from_model_config: true`; Transformers 5 then loads an
     almost-empty generation config missing `no_timestamps_token_id`, `lang_to_id`, etc. Re-read the source JSON.
     """
     try:
-        model_id = getattr(pipe.model, "name_or_path", None) or WHISPER_MODEL
+        model_id = model_id or getattr(pipe.model, "name_or_path", None) or WHISPER_MODEL
         model_path = Path(model_id)
         path = model_path / "generation_config.json" if model_path.is_dir() else None
         if path is None or not path.is_file():
@@ -471,32 +488,54 @@ def _whisper_transcript(pipe, samples, filename: str, lang: str, hotwords=()) ->
     return {"file": filename, "lang": lang, "duration": round(total, 2), "lines": lines}
 
 
-def transcribe_whisper(samples, filename: str, lang: str, hotwords=()) -> dict:
+def transcribe_whisper(samples, filename: str, lang: str, hotwords=(), model: str | None = None) -> dict:
     if not _whisper_available():
         raise PipelineError("The Whisper backend is not installed. Run 'pip install -r requirements-whisper.txt' "
                             "or switch CLIP_ASR_BACKEND back to tinyasr.")
-    pipe = _whisper_pipe()
+    pipe = _whisper_pipe(model)
     return _whisper_transcript(pipe, samples, filename, lang, hotwords)
 
 
-def transcribe(input_path: Path, json_path: Path, lang: str, hotwords=(), samples=None) -> dict:
-    """Transcribe with TinyASR, optionally routing Mongolian audio to the larger Whisper model."""
-    if ASR_BACKEND == "whisper":
+def transcribe(input_path: Path, json_path: Path, lang: str, hotwords=(), samples=None, model: str | None = None) -> dict:
+    """Transcribe with TinyASR or a Whisper model; `model` picks the engine/model for this job."""
+    selected = (model or "auto").strip() or "auto"
+    if selected not in {"auto", "tinyasr", *WHISPER_MODELS}:
+        raise PipelineError("Unknown ASR model.")
+
+    def tiny() -> dict:
+        result = _transcribe_tinyasr(input_path, json_path, lang, hotwords)
+        result["model"] = "tinyasr"
+        return result
+
+    def whisper(whisper_model: str) -> dict:
+        nonlocal samples
         if samples is None:
             import numpy as np
             samples = np.memmap(input_path, dtype="<f4", mode="r")
-        if lang == "mn":
-            return transcribe_whisper(samples, input_path.name, "mn", hotwords)
-        if lang == "auto":
-            try:
-                tiny = _transcribe_tinyasr(input_path, json_path, lang, hotwords)
-            except PipelineError:
-                # TinyASR may give up on hard audio; let Whisper try Mongolian.
-                return transcribe_whisper(samples, input_path.name, "mn", hotwords)
-            if str(tiny.get("lang") or "").lower() == "mn":
-                return transcribe_whisper(samples, input_path.name, "mn", hotwords)
-            return tiny
-    return _transcribe_tinyasr(input_path, json_path, lang, hotwords)
+        result = transcribe_whisper(samples, input_path.name, "mn", hotwords, model=whisper_model)
+        result["model"] = whisper_model
+        return result
+
+    if selected == "tinyasr":
+        return tiny()
+    if selected == "auto":
+        if ASR_BACKEND != "whisper":
+            return tiny()
+        whisper_model = WHISPER_MODEL
+    else:
+        whisper_model = selected
+    if lang == "mn":
+        return whisper(whisper_model)
+    if lang == "auto":
+        try:
+            detected = tiny()
+        except PipelineError:
+            # TinyASR may give up on hard audio; let Whisper try Mongolian.
+            return whisper(whisper_model)
+        if str(detected.get("lang") or "").lower() == "mn":
+            return whisper(whisper_model)
+        return detected
+    return tiny()
 
 
 def diarize(samples, threshold: float, progress_cb=None) -> list[tuple[float, float, int]]:
@@ -697,7 +736,7 @@ def _process_job(jid: str) -> None:
             make_preview(input_path, playback, video, track)
         set_job(jid, playback=playback)
         set_job(jid, stage="Transcribing…", progress=None)
-        asr = transcribe(pcm, dirpath / "transcript.json", job["lang"], job["hotwords"], samples=samples)
+        asr = transcribe(pcm, dirpath / "transcript.json", job["lang"], job["hotwords"], samples=samples, model=job.get("model"))
 
         diar: list[tuple[float, float, int]] = []
         warnings: list[str] = []
@@ -725,11 +764,14 @@ def _process_job(jid: str) -> None:
         duration = asr.get("duration")
         if not isinstance(duration, (int, float)) or duration <= 0:
             duration = audio_duration
+        model_id = str(asr.get("model") or job.get("model") or "auto")
         result = {
             "id": jid,
             "filename": filename,
             "lang": asr.get("lang") or job["lang"],
             "automatic": job["lang"] == "auto", "track": track,
+            "model": model_id,
+            "model_label": "TinyASR" if model_id == "tinyasr" else _model_label(model_id),
             "duration": round(float(duration), 2),
             "turns": turns,
             "speakers": speakers,
@@ -993,12 +1035,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"error": f"File exceeds {MAX_UPLOAD // 1024**2} MiB"}, 413)
         lang = self.headers.get("X-Language") or LANG
         hotwords = [w.strip() for w in urllib.parse.unquote(self.headers.get("X-Hotwords", "")).split(",") if w.strip()]
-        if (lang != LANG and lang not in ("auto", "en", "mn")) or len(hotwords) > 32 or any(len(w)>80 or "\x00" in w for w in hotwords):
+        model = (self.headers.get("X-Model") or "auto").strip() or "auto"
+        allowed_models = {"auto", "tinyasr", *WHISPER_MODELS}
+        if (lang != LANG and lang not in ("auto", "en", "mn")) or model not in allowed_models or len(hotwords) > 32 or any(len(w)>80 or "\x00" in w for w in hotwords):
             self.close_connection = True
-            return self._send_json({"error": "Invalid language or hotwords (32 phrases, 80 characters each)."}, 400)
+            return self._send_json({"error": "Invalid language, model or hotwords (32 phrases, 80 characters each)."}, 400)
         filename = clean_filename(urllib.parse.unquote(self.headers.get("X-Filename") or "clip"))
         ext = safe_ext(filename)
-        return self._store(filename, ext, length, lang=lang, hotwords=hotwords,
+        return self._store(filename, ext, length, lang=lang, hotwords=hotwords, model=model,
                            track=None if self.headers.get("X-Choose-Track") == "1" else 0)
 
     def _store(self, filename, ext, length, demo=False, **options):
@@ -1055,6 +1099,9 @@ def readiness():
             "engine": engine, "ffmpeg": ffmpeg, "numpy": numpy_ok, "models": models, "languages": langs,
             "asr": ASR_BACKEND, "whisper": whisper_ok,
             "whisper_model": WHISPER_MODEL if ASR_BACKEND == "whisper" else None,
+            "whisper_models": [
+                {"id": m, "label": _model_label(m)} for m in WHISPER_MODELS
+            ] if ASR_BACKEND == "whisper" else [],
             "demo": DEMO.is_file(), "retention": RETENTION, "max_upload": MAX_UPLOAD,
             "sherpa_onnx": _have_sherpa(), "diarization": DIAR_SEG.is_file() and DIAR_EMB.is_file()}
 

@@ -131,6 +131,7 @@ function uploadFile(file, onProgress) {
     xhr.setRequestHeader('X-Choose-Track', '1');
     xhr.setRequestHeader('X-Language', $('#language').value);
     xhr.setRequestHeader('X-Hotwords', encodeURIComponent($('#hotwords').value));
+    xhr.setRequestHeader('X-Model', $('#model').value || 'auto');
     xhr.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total); };
     xhr.onload = () => {
       let body = {};
@@ -320,6 +321,14 @@ function setupPlayer(result) {
 function renderMeta(result) {
   $('#clipName').textContent = result.filename;
   $('#clipName').title = result.filename;
+  const modelPill = $('#modelPill');
+  if (result.model_label) {
+    modelPill.hidden = false;
+    modelPill.textContent = result.model_label;
+    modelPill.title = `ASR model: ${result.model}`;
+  } else {
+    modelPill.hidden = true;
+  }
   const langPill = $('#langPill');
   langPill.textContent = langLabel(result.lang);
   langPill.title = `Language: ${result.lang || 'unknown'}${result.automatic ? ' (detected automatically)' : ''}`;
@@ -894,6 +903,20 @@ async function checkHealth() {
     if (!h.diarization) problems.push('speaker models missing in models/diarization');
     else if (!h.sherpa_onnx) problems.push('speaker detection off — run "pip install sherpa-onnx numpy"');
     note.textContent = problems.length ? problems.join(' · ') : `Ready · ${(h.languages || []).join(' / ')} · speakers on`;
+    const modelSelect = $('#model');
+    const current = modelSelect.value;
+    modelSelect.innerHTML = '<option value="auto">Server default</option>';
+    for (const m of h.whisper_models || []) {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.label;
+      modelSelect.appendChild(opt);
+    }
+    const tiny = document.createElement('option');
+    tiny.value = 'tinyasr';
+    tiny.textContent = 'TinyASR (fast, English)';
+    modelSelect.appendChild(tiny);
+    modelSelect.value = [...modelSelect.options].some((o) => o.value === current) ? current : 'auto';
     const demoBtn = $('#demoBtn');
     if (!h.demo) {
       demoBtn.disabled = true;

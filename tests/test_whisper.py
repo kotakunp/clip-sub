@@ -75,6 +75,15 @@ class WhisperBackend(unittest.TestCase):
             server.transcribe(path, path, "en", samples=samples)
             server.transcribe(path, path, "auto", samples=samples)
             self.assertEqual(calls, [("whisper", "mn"), ("tiny", "en"), ("tiny", "auto")])
+            calls.clear()
+            old_models = server.WHISPER_MODELS[:]
+            server.WHISPER_MODELS[:] = ["Blgn94/whisper-large-v3-turbo-mn-lora", "BuzzASR/mongolian"]
+            server.transcribe(path, path, "mn", samples=samples, model="BuzzASR/mongolian")
+            server.transcribe(path, path, "mn", samples=samples, model="tinyasr")
+            self.assertEqual(calls, [("whisper", "mn"), ("tiny", "mn")])
+            with self.assertRaises(server.PipelineError):
+                server.transcribe(path, path, "mn", samples=samples, model="bogus")
+            server.WHISPER_MODELS[:] = old_models
         finally:
             server.ASR_BACKEND = old_backend
             server.transcribe_whisper, server._transcribe_tinyasr = old_whisper, old_tiny

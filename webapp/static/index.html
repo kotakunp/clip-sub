@@ -32,6 +32,7 @@
   <section id="dropSection" class="drop-hero">
     <div class="clip-options">
       <label>Language <select id="language"><option value="">Server default</option><option value="auto">Auto</option><option value="mn">Mongolian</option><option value="en">English</option></select></label>
+      <label>ASR model <select id="model"><option value="auto">Server default</option></select></label>
       <label>Names and phrases <input id="hotwords" maxlength="600" placeholder="Separate with commas"></label>
     </div>
     <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop a clip here or click to choose a file">
@@ -84,6 +85,7 @@
       <div class="clip-meta">
         <div class="clip-name" id="clipName"></div>
         <div class="pills">
+          <span class="pill" id="modelPill" hidden></span>
           <span class="pill" id="langPill"></span>
           <span class="pill" id="durPill"></span>
           <span class="pill" id="countPill"></span>
