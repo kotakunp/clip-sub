@@ -51,3 +51,26 @@ jobs:
         run: |
           python -c "from webapp import runtime as r; assert r.verified(r.PREBUILT) and r.engine_ready(r.engine())"
           bin/win-x64/tinyasr-mn.exe --version
+
+  deployment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install verified Nixpacks CLI
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fLsS --retry 3 -o nixpacks.tgz https://github.com/railwayapp/nixpacks/releases/download/v1.41.0/nixpacks-v1.41.0-x86_64-unknown-linux-gnu.tar.gz
+          echo '194bcad8c379f78a309eee1a88b2e6b2abc59f354efe7ecd7b4bbaf21de99a06  nixpacks.tgz' | sha256sum --check
+          tar xzf nixpacks.tgz
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Build and test a private local image
+        run: |
+          nixpacks build . --name clip-sub:check
+          export CLIP_PASSWORD="$(openssl rand -hex 24)"
+          docker run -d --name clip-check --publish 127.0.0.1:3000:3000 --env CLIP_PASSWORD clip-sub:check
+          trap 'docker logs clip-check && docker rm -f clip-check' EXIT
+          curl -fsS --retry 15 --retry-delay 1 --retry-connrefused http://127.0.0.1:3000/healthz
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/health)" = 401
+          curl -fsS --user "clip:$CLIP_PASSWORD" http://127.0.0.1:3000/api/health | jq -e '.ok and .sherpa_onnx and .diarization'
+          test "$(docker exec clip-check id -un)" = clip
