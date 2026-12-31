@@ -41,9 +41,15 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+if __package__:
+    from .workspace import workspace
+else:
+    from workspace import workspace
+
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = Path(__file__).resolve().parent / "static"
-WORK = Path(__file__).resolve().parent / "work"
+WORK_ROOT = Path(os.environ.get("CLIP_WORK_ROOT", Path(__file__).resolve().parent / "work"))
+WORK = WORK_ROOT
 MODELS = ROOT / "models"
 _EXE_NAME = "tinyasr-mn.exe" if os.name == "nt" else "tinyasr-mn"
 _BUILT_EXE = ROOT / "target" / "release" / _EXE_NAME
@@ -684,7 +690,7 @@ def _have_sherpa() -> bool:
 # ---------------------------------------------------------------------------------------------------------------
 
 def main() -> int:
-    global LANG, THRESHOLD, GAP_BREAK, THREADS, HOST, PORT
+    global LANG, THRESHOLD, GAP_BREAK, THREADS, HOST, PORT, WORK
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
@@ -705,14 +711,13 @@ def main() -> int:
     args = ap.parse_args()
     LANG, THRESHOLD, GAP_BREAK, THREADS, HOST, PORT = args.lang, args.threshold, args.gap, args.threads, args.host, args.port
 
-    WORK.mkdir(parents=True, exist_ok=True)
-    for child in WORK.iterdir():  # temp output of previous runs (old media/job ids are not served anyway)
-        if child.is_dir():
-            shutil.rmtree(child, ignore_errors=True)
-        else:
-            child.unlink(missing_ok=True)
-
-    threading.Thread(target=worker_loop, name="worker", daemon=True).start()
+    try:
+        server = ThreadingHTTPServer((HOST, PORT), Handler)
+    except OSError as e:
+        print(f"\nCould not listen on {HOST}:{PORT} — {e}\nIs another copy already running? Try: python webapp/server.py --port {PORT + 1}",
+              file=sys.stderr)
+        return 1
+    server.daemon_threads = True
 
     url_host = "127.0.0.1" if HOST in ("0.0.0.0", "::") else HOST
     url = f"http://{url_host}:{PORT}/"
@@ -732,22 +737,14 @@ def main() -> int:
     print(f"  demo clip   : {'demo/gaming-clip-demo.mp4' if DEMO.is_file() else 'not found'}", flush=True)
     print("Press Ctrl+C to stop.", flush=True)
 
-    try:
-        server = ThreadingHTTPServer((HOST, PORT), Handler)
-    except OSError as e:
-        print(f"\nCould not listen on {HOST}:{PORT} — {e}\nIs another copy already running? Try: python webapp/server.py --port {PORT + 1}",
-              file=sys.stderr)
-        return 1
-    server.daemon_threads = True
-
-    if not args.no_browser:
-        threading.Timer(0.5, lambda: webbrowser.open(url)).start()
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("\nStopped.", flush=True)
-    finally:
-        server.server_close()
+    with server, workspace(WORK_ROOT) as WORK:
+        threading.Thread(target=worker_loop, name="worker", daemon=True).start()
+        if not args.no_browser:
+            threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("\nStopped.", flush=True)
     return 0
 
 
