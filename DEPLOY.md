@@ -21,9 +21,9 @@ The hosted service receives uploaded audio and video. Use it only with trusted p
 | CLIP_DISK_MB | 4096 | Per-process working budget in MiB |
 | CLIP_MAX_JOBS | 4 | Concurrent reservations, queued, processing and track selection jobs |
 | CLIP_RETENTION_SECONDS | 1800 | Inactivity period for results, errors and track selection |
-| CLIP_THREADS | 4 | CPU threads for speaker detection |
+| CLIP_THREADS | 4 | CPU threads for recognition and speaker detection |
 
-The budget reserves room for a preview, PCM and 64 MiB of overhead for one worker. A full queue or budget returns 429. Active downloads defer deletion until the reader finishes. Replacing or deleting a clip discards its server files. Edits exist in the browser until exported. Startup reclaims abandoned run directories marked by this application. If upgrading from the original release, review and remove old unmarked upload directories manually after stopping old instances.
+At most 256 jobs, including retained results, can coexist. The budget reserves room for a preview, PCM and 64 MiB of overhead for one worker. A full queue or budget returns 429. Active downloads defer deletion until the reader finishes. Replacing or deleting a clip discards its server files. Edits exist in the browser until exported. Startup reclaims abandoned run directories marked by this application. If upgrading from the original release, review and remove old unmarked upload directories manually after stopping old instances.
 
 ## Local container check
 

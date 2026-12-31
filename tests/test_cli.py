@@ -49,6 +49,37 @@ class Decoder(unittest.TestCase):
         result = json.loads(cli(delayed, "--lang", "en").stdout)
         self.assertAlmostEqual(result["lines"][0]["start"] - ref["lines"][0]["start"], 3, delta=.2)
 
+    def test_muxer_origin_and_long_silent_intro(self):
+        shifted = self.directory / "shifted.mkv"
+        ffmpeg("-i", DEMO, "-c", "copy", "-output_ts_offset", "7", shifted)
+        first = json.loads(cli(shifted, "--lang", "auto").stdout)["lines"][0]
+        self.assertAlmostEqual(first["start"], 1.2, delta=.3)
+        padded = self.directory / "intro.flac"
+        ffmpeg("-i", DEMO, "-af", "adelay=65000:all=1", padded)
+        result = json.loads(cli(padded, "--lang", "auto").stdout)
+        self.assertEqual(result["lang"], "en")
+        self.assertAlmostEqual(result["lines"][0]["start"], 66.2, delta=.3)
+
+    def test_all_exports_preserve_unicode_and_force_is_explicit(self):
+        from tools.score import extract_text, normalize
+        formats = "srt,ass,lrc,elrc,json,txt"
+        def export(*args):
+            return subprocess.run([EXE, DEMO, "--lang", "en", "-f", formats, "--out-dir", self.directory,
+                                   "--title", "Монгол", *args], capture_output=True, timeout=30)
+        self.assertEqual(export().returncode, 0)
+        self.assertEqual(len(list(self.directory.iterdir())), 6)
+        edited = self.directory / "gaming-clip-demo.txt"
+        expected = normalize(extract_text(edited))
+        for path in self.directory.iterdir():
+            if path.suffix != ".ass":
+                self.assertEqual(normalize(extract_text(path)), expected)
+        self.assertIn("Монгол", (self.directory / "gaming-clip-demo.lrc").read_text(encoding="utf8"))
+        edited.write_text("manual", encoding="utf8")
+        self.assertNotEqual(export().returncode, 0)
+        self.assertEqual(edited.read_text(), "manual")
+        self.assertEqual(export("--force").returncode, 0)
+        self.assertEqual(normalize(extract_text(edited)), expected)
+
     def test_track_selection(self):
         tracks = self.directory / "tracks.mka"
         ffmpeg("-i", DEMO, "-f", "lavfi", "-i", "anullsrc=cl=stereo", "-map", "0:a", "-map", "1:a",

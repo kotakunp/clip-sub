@@ -95,7 +95,7 @@ MIME_TYPES = {
 MAX_SECONDS = int(os.getenv("CLIP_MAX_SECONDS", "3600"))
 MAX_UPLOAD = int(os.getenv("CLIP_MAX_UPLOAD_MB", "4096")) * 1024**2
 MAX_TOTAL = int(os.getenv("CLIP_DISK_MB", "8192")) * 1024**2
-MAX_PREVIEW = int(os.getenv("CLIP_PREVIEW_MB", "1024")) * 1024**2
+MAX_PREVIEW = int(os.getenv("CLIP_PREVIEW_MB", "256")) * 1024**2
 MAX_JOBS = int(os.getenv("CLIP_MAX_JOBS", "8"))
 RETENTION = int(os.getenv("CLIP_RETENTION_SECONDS", "3600"))
 # One worker. Leave room for its PCM, preview, transcript and mux overhead.
@@ -132,7 +132,7 @@ def reserve(size: int) -> str | None:
     with JOBS_LOCK:
         active = len(RESERVED) + sum(j["status"] not in ("done", "error") for j in JOBS.values())
         used = sum(RESERVED.values()) + sum(j["size"] for j in JOBS.values())
-        if (active >= MAX_JOBS or used + size + SCRATCH > MAX_TOTAL
+        if (active >= MAX_JOBS or len(JOBS) + len(RESERVED) >= 256 or used + size + SCRATCH > MAX_TOTAL
                 or shutil.disk_usage(WORK).free < sum(RESERVED.values()) + size + SCRATCH):
             return None
         jid = secrets.token_hex(16)
@@ -302,7 +302,7 @@ def transcribe(input_path: Path, json_path: Path, lang: str, hotwords=()) -> dic
     """Run tinyasr-mn once on the file and return its JSON transcript (lines + word timings)."""
     if not EXE.is_file():
         raise PipelineError("The recognizer binary is missing. Build it once with 'cargo build --release' in the project folder.")
-    cmd = [str(EXE), str(input_path), "--pcm-f32", "--lang", lang, "--model-dir", str(MODELS),
+    cmd = [str(EXE), str(input_path), "--threads", str(THREADS), "--pcm-f32", "--lang", lang, "--model-dir", str(MODELS),
            "-f", "json", "-o", str(json_path), "-q"]
     for word in hotwords:
         cmd.extend(["--hotword", word])
@@ -412,7 +412,7 @@ def build_turns(lines: list[dict], diar: list[tuple[float, float, int]], gap_bre
                     best = matches.pop()
         w["speaker"] = best
 
-    # 3) group words into turns
+    # Group words into turns
     turns: list[dict] = []
     cur: dict | None = None
     for w in words:
@@ -428,7 +428,7 @@ def build_turns(lines: list[dict], diar: list[tuple[float, float, int]], gap_bre
     if cur is not None:
         turns.append(cur)
 
-    # 4) renumber speakers by first appearance, compute text and per-speaker stats
+    # Renumber speakers by first appearance, compute text and per-speaker stats
     order: list = []
     for t in turns:
         spk = t["speaker"]
@@ -473,7 +473,8 @@ def process_job(jid: str) -> None:
             with contextlib.suppress(OSError):
                 (root / name).unlink(missing_ok=True)
         with JOBS_LOCK:
-            job["size"] = sum(p.stat().st_size for p in root.iterdir() if p.is_file())
+            with contextlib.suppress(OSError):
+                job["size"] = sum(p.stat().st_size for p in root.iterdir() if p.is_file())
             job["touched"] = time.time()
             job["busy"] = False
         if job["cancel"].is_set():
@@ -794,7 +795,10 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
-        remaining = min(length, 64 * 1024 * 1024)
+        if length > 65536 or length < 0:
+            self.close_connection = True
+            return
+        remaining = length
         while remaining > 0:
             chunk = self.rfile.read(min(1 << 20, remaining))
             if not chunk:

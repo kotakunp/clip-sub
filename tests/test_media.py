@@ -42,7 +42,16 @@ class Media(unittest.TestCase):
         probe = server.probe_media(path)
         out = self.root / "preview.mp4"
         server.make_preview(path, out, probe["video"], 0)
+        import numpy as np
+
+        def onset(samples):
+            # Ignore low-level AAC padding/noise. Measure the first speech peak.
+            return np.flatnonzero(np.abs(samples) > .1)[0] / 16000
+
+        original = onset(server.decode_audio(DEMO, self.root / "original"))
+        starts = []
         for i, source in enumerate([path, out]):
             samples = server.decode_audio(source, self.root / f"pcm{i}")
-            self.assertLess(abs(samples[:16000*3]).max(), .001)
-            self.assertGreater(abs(samples[16000*3:16000*6]).max(), .1)
+            starts.append(onset(samples))
+            self.assertAlmostEqual(starts[-1] - original, 3., delta=.15)
+        self.assertAlmostEqual(starts[0], starts[1], delta=.1)
