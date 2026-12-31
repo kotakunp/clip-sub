@@ -887,7 +887,9 @@ async function checkHealth() {
     $('#retention').textContent = 'Inactive clips expire after ' + Math.ceil(h.retention / 60) + ' min. Replacing a clip deletes it.';
     const problems = [];
     if (!h.engine) problems.push('recognizer binary missing — run "cargo build --release"');
-    if (!h.ffmpeg) problems.push('ffmpeg not found on PATH');
+    if (!h.ffmpeg) problems.push('FFmpeg or ffprobe unavailable');
+    if (!h.numpy) problems.push('NumPy missing — run bootstrap.py');
+    if (!h.models) problems.push('recognition models missing — run bootstrap.py');
     if (!h.diarization) problems.push('speaker models missing in models/diarization');
     else if (!h.sherpa_onnx) problems.push('speaker detection off — run "pip install sherpa-onnx numpy"');
     note.textContent = problems.length ? problems.join(' · ') : `Ready · ${(h.languages || []).join(' / ')} · speakers on`;

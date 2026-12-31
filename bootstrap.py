@@ -32,6 +32,7 @@ import time
 import urllib.request
 import zipfile
 from pathlib import Path
+from webapp import runtime
 
 ROOT = Path(__file__).resolve().parent
 MODELS = ROOT / "models"
@@ -42,9 +43,10 @@ IS_WIN = os.name == "nt"
 EXE_NAME = "tinyasr-mn.exe" if IS_WIN else "tinyasr-mn"
 EXE = ROOT / "target" / "release" / EXE_NAME
 
-HF = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/"
+HF = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/" + runtime.ARTIFACTS["tinyasr_models"] + "/models/"
 GH = "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
-FFMPEG_WIN_ZIP = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+FFMPEG_WIN_ZIP = "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip"
+FFMPEG_SHA = "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd"
 
 # Every model the web app / CLI needs, with exact byte sizes used for verification.
 MODEL_SPECS = [
@@ -109,6 +111,8 @@ def download(url: str, dest: Path, expected_size: int | None = None) -> None:
             size = part.stat().st_size
             if expected_size is not None and size != expected_size:
                 raise IOError(f"size mismatch: got {size} bytes, expected {expected_size}")
+            if expected_size is not None and not runtime.verified(part, dest):
+                raise IOError(f"SHA-256 mismatch: {dest.name}")
             part.replace(dest)
             if not tty:
                 print(f"          downloaded {mb(size)} in {time.time() - t0:.0f}s")
@@ -132,6 +136,8 @@ def gunzip_to(src: Path, dst: Path, expected_size: int) -> None:
         size = part.stat().st_size
         if size != expected_size:
             raise IOError(f"size mismatch after unpacking: got {size} bytes, expected {expected_size}")
+        if not runtime.verified(part, dst):
+            raise IOError(f"SHA-256 mismatch: {dst.name}")
         part.replace(dst)
     finally:
         part.unlink(missing_ok=True)
@@ -160,6 +166,8 @@ def extract_tar_member(url: str, suffix: str, dest: Path, expected_size: int) ->
         size = part.stat().st_size
         if size != expected_size:
             raise IOError(f"size mismatch after unpacking: got {size} bytes, expected {expected_size}")
+        if not runtime.verified(part, dest):
+            raise IOError(f"SHA-256 mismatch: {dest.name}")
         part.replace(dest)
     finally:
         tmp.unlink(missing_ok=True)
@@ -200,7 +208,7 @@ def ensure_python(check_only: bool, skip_pip: bool) -> list[str]:
         return [f"Python packages missing: run {hint}"]
     print("  installing sherpa-onnx and numpy with pip ...")
     try:
-        rc = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "sherpa-onnx", "numpy"]).returncode
+        rc = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-r", str(ROOT / "requirements.txt")]).returncode
     except Exception as e:  # noqa: BLE001
         rc = -1
         print(f"  pip could not run: {e}")
@@ -220,11 +228,11 @@ def ensure_models(check_only: bool) -> list[str]:
         rel: str = spec["rel"]
         size: int = spec["size"]
         dest = MODELS / rel
-        if dest.is_file() and dest.stat().st_size == size:
+        if dest.is_file() and dest.stat().st_size == size and runtime.verified(dest):
             print(f"  ok        {rel}")
             continue
         if check_only:
-            state = "WRONG SIZE" if dest.is_file() else "MISSING"
+            state = "INVALID" if dest.is_file() else "MISSING"
             print(f"  {state:<9} {rel}")
             problems.append(f"models/{rel} is {state.lower()}")
             continue
@@ -259,7 +267,7 @@ def _exe_stale() -> bool:
     if not EXE.is_file():
         return True
     t = EXE.stat().st_mtime
-    watched = [ROOT / "src" / "main.rs", ROOT / "Cargo.toml", ROOT / "Cargo.lock", ROOT / "tinyasr" / "Cargo.toml"]
+    watched = [*(ROOT / "src").rglob("*.rs"), ROOT / "Cargo.toml", ROOT / "Cargo.lock", ROOT / "tinyasr" / "Cargo.toml"]
     src_dir = ROOT / "tinyasr" / "src"
     if src_dir.is_dir():
         watched += list(src_dir.rglob("*.rs"))
@@ -267,17 +275,19 @@ def _exe_stale() -> bool:
 
 
 def _install_prebuilt(reason: str) -> bool:
-    if not PREBUILT_WIN.is_file():
+    if not runtime.WINDOWS_X64 or not runtime.verified(PREBUILT_WIN):
         return False
     EXE.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(PREBUILT_WIN, EXE)
+    shutil.copyfile(PREBUILT_WIN, EXE)
+    if not runtime.engine_ready(EXE):
+        return False
     print(f"  ok        {reason}: copied prebuilt bin/win-x64/tinyasr-mn.exe -> target/release/tinyasr-mn.exe")
     return True
 
 
 def ensure_binary(check_only: bool) -> list[str]:
     print("== [3/4] Recognizer binary (target/release/tinyasr-mn)")
-    if EXE.is_file() and not _exe_stale():
+    if EXE.is_file() and not _exe_stale() and runtime.engine_ready(EXE):
         print(f"  ok        target/release/{EXE_NAME} is up to date")
         return []
     state = "MISSING" if not EXE.is_file() else "OUTDATED"
@@ -289,11 +299,11 @@ def ensure_binary(check_only: bool) -> list[str]:
     if cargo:
         print("  building  cargo build --release (the first build takes 1-3 minutes) ...")
         try:
-            rc = subprocess.run([cargo, "build", "--release"], cwd=str(ROOT)).returncode
+            rc = subprocess.run([cargo, "build", "--release", "--locked"], cwd=str(ROOT)).returncode
         except Exception as e:  # noqa: BLE001
             rc = -1
             print(f"  cargo could not run: {e}")
-        if rc == 0 and EXE.is_file():
+        if rc == 0 and runtime.engine_ready(EXE):
             print(f"  ok        built target/release/{EXE_NAME}")
             return []
         print(f"  FAILED    cargo build --release exited with {rc}")
@@ -308,11 +318,11 @@ def ensure_binary(check_only: bool) -> list[str]:
 
 def _ffmpeg_found() -> tuple[str, str] | None:
     sys_ff, sys_fp = shutil.which("ffmpeg"), shutil.which("ffprobe")
-    if sys_ff and sys_fp:
+    if sys_ff and sys_fp and all(runtime.runnable(x) for x in (sys_ff, sys_fp)):
         return sys_ff, sys_fp
     if IS_WIN:
         b_ff, b_fp = TOOLS_FFMPEG / "ffmpeg.exe", TOOLS_FFMPEG / "ffprobe.exe"
-        if b_ff.is_file() and b_fp.is_file():
+        if b_ff.is_file() and b_fp.is_file() and all(runtime.runnable(x) for x in (b_ff, b_fp)):
             return str(b_ff), str(b_fp)
     return None
 
@@ -343,6 +353,8 @@ def ensure_ffmpeg(check_only: bool, skip: bool) -> list[str]:
         MODELS.mkdir(exist_ok=True)
         download(FFMPEG_WIN_ZIP, tmp_zip)
         got: set[str] = set()
+        if runtime.digest(tmp_zip) != FFMPEG_SHA:
+            raise IOError("FFmpeg archive SHA-256 mismatch")
         with zipfile.ZipFile(tmp_zip) as zf:
             for info in zf.infolist():
                 name = info.filename.replace("\\", "/")
@@ -358,8 +370,8 @@ def ensure_ffmpeg(check_only: bool, skip: bool) -> list[str]:
         if got != {"ffmpeg.exe", "ffprobe.exe"}:
             raise RuntimeError(f"unexpected archive contents (found: {sorted(got) or 'nothing'})")
         p = subprocess.run([str(TOOLS_FFMPEG / "ffmpeg.exe"), "-version"], capture_output=True, timeout=60)
-        if p.returncode != 0:
-            raise RuntimeError("the extracted ffmpeg.exe does not run")
+        if p.returncode != 0 or not runtime.runnable(TOOLS_FFMPEG / "ffprobe.exe"):
+            raise RuntimeError("the extracted FFmpeg tools do not run")
         print("  ok        installed tools/ffmpeg/ffmpeg.exe + ffprobe.exe")
         return []
     except Exception as e:  # noqa: BLE001

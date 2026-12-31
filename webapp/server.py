@@ -45,8 +45,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 if __package__:
+    from . import runtime
     from .workspace import workspace
 else:
+    import runtime
     from workspace import workspace
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -54,10 +56,8 @@ STATIC = Path(__file__).resolve().parent / "static"
 WORK_ROOT = Path(os.environ.get("CLIP_WORK_ROOT", Path(__file__).resolve().parent / "work"))
 WORK = WORK_ROOT
 MODELS = ROOT / "models"
-_EXE_NAME = "tinyasr-mn.exe" if os.name == "nt" else "tinyasr-mn"
-_BUILT_EXE = ROOT / "target" / "release" / _EXE_NAME
-_PREBUILT_EXE = ROOT / "bin" / "win-x64" / "tinyasr-mn.exe"
-EXE = _BUILT_EXE if _BUILT_EXE.is_file() or not _PREBUILT_EXE.is_file() else _PREBUILT_EXE
+EXE = runtime.engine()
+HEALTH = {}
 DIAR_DIR = MODELS / "diarization"
 DIAR_SEG = DIAR_DIR / "sherpa-onnx-pyannote-segmentation-3-0" / "model.onnx"
 DIAR_EMB = DIAR_DIR / "3dspeaker_eres2net_base.onnx"
@@ -68,7 +68,7 @@ _TOOLS_FFMPEG = ROOT / "tools" / "ffmpeg"
 def _find_tool(name: str) -> str:
     """ffmpeg/ffprobe from PATH, or the copy bootstrap.py downloads into tools/ffmpeg/."""
     bundled = _TOOLS_FFMPEG / (name + ".exe")
-    if bundled.is_file():
+    if os.name == "nt" and bundled.is_file() and not shutil.which(name):
         return str(bundled)
     return shutil.which(name) or name
 
@@ -678,17 +678,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_json({"error": "not found"}, 404)
                 return self._send_file(target)
             if path == "/api/health":
-                langs = sorted(p.stem for p in MODELS.glob("*.tzf")
-                               if len(p.stem) <= 3 and p.stem.isalpha()) if MODELS.is_dir() else []
-                return self._send_json({
-                    "ok": True, "retention": RETENTION, "max_upload": MAX_UPLOAD,
-                    "engine": EXE.is_file(),
-                    "ffmpeg": Path(FFMPEG).is_file() or bool(shutil.which("ffmpeg")),
-                    "diarization": DIAR_SEG.is_file() and DIAR_EMB.is_file(),
-                    "sherpa_onnx": _have_sherpa(),
-                    "demo": DEMO.is_file(),
-                    "languages": langs,
-                })
+                return self._send_json(HEALTH)
             m = re.fullmatch(r"/api/clips/([a-f0-9]{4,32})", path)
             if m:
                 snap = snapshot_job(m.group(1))
@@ -829,6 +819,23 @@ class Handler(BaseHTTPRequestHandler):
         return self._store(DEMO.name, DEMO.suffix, DEMO.stat().st_size, demo=True)
 
 
+def readiness():
+    try:
+        import numpy
+        numpy_ok = bool(numpy.__version__)
+    except Exception:
+        numpy_ok = False
+    langs = sorted(p.stem for p in MODELS.glob("*.tzf") if p.stem.isalpha() and len(p.stem) <= 3)
+    engine = runtime.engine_ready(EXE)
+    ffmpeg = runtime.runnable(FFMPEG) and runtime.runnable(FFPROBE)
+    models = bool(langs and (MODELS / "silero_vad.onnx").is_file() and
+                  ((MODELS / "tinylid.bin").is_file() if LANG == "auto" else LANG in langs))
+    return {"ok": engine and ffmpeg and numpy_ok and models, "engine": engine, "ffmpeg": ffmpeg,
+            "numpy": numpy_ok, "models": models, "languages": langs, "demo": DEMO.is_file(),
+            "retention": RETENTION, "max_upload": MAX_UPLOAD, "sherpa_onnx": _have_sherpa(),
+            "diarization": DIAR_SEG.is_file() and DIAR_EMB.is_file()}
+
+
 def _have_sherpa() -> bool:
     try:
         import sherpa_onnx  # noqa: F401
@@ -878,11 +885,12 @@ def main() -> int:
     url_host = "127.0.0.1" if HOST in ("0.0.0.0", "::") else HOST
     url = f"http://{url_host}:{PORT}/"
     langs = sorted(p.stem for p in MODELS.glob("*.tzf") if len(p.stem) <= 3 and p.stem.isalpha()) if MODELS.is_dir() else []
-    sherpa_ok = _have_sherpa()
+    HEALTH.update(readiness())
+    sherpa_ok = HEALTH["sherpa_onnx"]
     diar_ok = sherpa_ok and DIAR_SEG.is_file() and DIAR_EMB.is_file()
     print("Squad Transcript — local gaming clip transcriber", flush=True)
     print(f"  page        : {url}", flush=True)
-    print(f"  recognizer  : {EXE if EXE.is_file() else 'MISSING - run: python bootstrap.py'}", flush=True)
+    print(f"  recognizer  : {EXE if HEALTH['engine'] else 'MISSING - run: python bootstrap.py'}", flush=True)
     print(f"  language    : {LANG}" + (f" (candidates: {', '.join(langs) or 'none'})" if LANG == "auto" else ""), flush=True)
     if diar_ok:
         print("  speakers    : sherpa-onnx diarization ready", flush=True)

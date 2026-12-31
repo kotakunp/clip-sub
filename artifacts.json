@@ -1,0 +1,14 @@
+{
+  "windows_source": "d29b2a4d115d7fc507a173ad0298360dea507143",
+  "tinyasr_models": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+  "sha256": {
+    "models/silero_vad.onnx": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
+    "models/tinypar.tpar": "0a1d94dd4580a67ba3a38946ff66681e2640bf02e411604410a12b6103896ac9",
+    "models/tinylid.bin": "fd4535843d26625a3267b5ca269e145007c62188da718672930bb409653e64bc",
+    "models/mn.tzf": "499b413f1e53cedb90c535c62ed024622130e67bfe0762fcf4b8a075b583d32d",
+    "models/en.tzf": "93d31b5893148bc52012611ad0075fd84d1b51eee5b32bac8fca39fa1c8afdf3",
+    "models/diarization/3dspeaker_eres2net_base.onnx": "f1ee61be04000b50392a63442e5dd9feaea7e81dddd494d3647cf1c3d88a1498",
+    "models/diarization/sherpa-onnx-pyannote-segmentation-3-0/model.onnx": "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079",
+    "bin/win-x64/tinyasr-mn.exe": "857ae6d91b413c0fd0798d0064b77fcf326556e0062fcd82f9e19ab267521c8a"
+  }
+}
