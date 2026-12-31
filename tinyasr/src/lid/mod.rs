@@ -598,7 +598,11 @@ impl Model {
     /// the start of a recording is enough. None: no speech, or no candidate this model knows.
     pub fn detect(&self, audio: &[f32], candidates: &[&str]) -> Option<(String, f32)> {
         let speech = self.speech(audio);
-        let x = speech.as_deref().unwrap_or(audio);
+        self.detect_speech(speech.as_deref().unwrap_or(audio), candidates)
+    }
+
+    /// Detect from speech already selected by a streaming VAD.
+    pub fn detect_speech(&self, x: &[f32], candidates: &[&str]) -> Option<(String, f32)> {
         if x.is_empty() {
             return None;
         }

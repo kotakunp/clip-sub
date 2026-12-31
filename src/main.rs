@@ -4,11 +4,12 @@
 //! optional `tinypar` paragraph / line-break model) yields words with start/end times -> words are grouped into
 //! lines -> written out as LRC, enhanced (word-timed) LRC, SRT, ASS karaoke, JSON or plain text.
 
+mod decoder;
 mod output;
 use std::fs;
-use std::io::{IsTerminal, Read, Write};
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+
 use std::time::Instant;
 
 use tinyasr::{Models, Transcription, Word};
@@ -48,6 +49,8 @@ LINE BREAKING:
     --gap <SECONDS>         A silence between two words at least this long starts a new line [default: 1.5]
 
 MODEL / ENGINE:
+    --audio-track <N>       Audio stream index, starting at zero [default: 0]
+    --pcm-f32               Read 16 kHz mono little-endian float samples directly
     --lang <CODE>           Language code of the model, or 'auto' to detect it with tinylid among the
                             languages that have a <code>.tzf model in the model directory [default: mn]
     --tinylid <PATH>        Spoken-language-ID model for --lang auto. Default: <model-dir>/tinylid.bin
@@ -114,6 +117,8 @@ struct Args {
     quiet: bool,
     progress: bool,
     force: bool,
+    pcm: bool,
+    track: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -191,6 +196,8 @@ fn parse_args() -> Result<Args, String> {
         quiet: false,
         progress: false,
         force: false,
+        pcm: false,
+        track: 0,
     };
 
     let mut i = 0;
@@ -295,6 +302,10 @@ fn parse_args() -> Result<Args, String> {
                 if args.gap < 0.0 {
                     return Err("--gap must not be negative".into());
                 }
+            }
+            "--pcm-f32" => args.pcm = true,
+            "--audio-track" => {
+                args.track = value(key)?.parse().map_err(|_| "invalid audio track")?
             }
             "--lang" => args.lang = value("--lang")?,
             "--tinylid" => args.tinylid = Some(PathBuf::from(value("--tinylid")?)),
@@ -424,72 +435,6 @@ fn find_ffmpeg() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("ffmpeg"))
 }
 
-fn spawn_ffmpeg(input: &Path) -> Result<std::process::Child, String> {
-    let mut cmd = Command::new(find_ffmpeg());
-    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
-        .arg(input)
-        .args([
-            "-map",
-            "0:a:0",
-            "-vn",
-            "-sn",
-            "-dn",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-acodec",
-            "pcm_f32le",
-            "-f",
-            "f32le",
-            "pipe:1",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    cmd.spawn().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            "ffmpeg was not found in PATH; install ffmpeg (https://ffmpeg.org) and make sure `ffmpeg` runs".to_string()
-        } else {
-            format!("failed to start ffmpeg: {e}")
-        }
-    })
-}
-
-/// Decode the whole input to 16 kHz mono f32 PCM (used for language detection, which looks at the first 30 s of
-/// speech as a whole).
-fn decode_pcm_all(args: &Args) -> Result<Vec<f32>, String> {
-    let mut child = spawn_ffmpeg(&args.input)?;
-    let mut stdout = child.stdout.take().expect("piped ffmpeg stdout");
-    let mut bytes = Vec::new();
-    stdout
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("reading ffmpeg output failed: {e}"))?;
-    let status = child
-        .wait()
-        .map_err(|e| format!("waiting for ffmpeg failed: {e}"))?;
-    if !status.success() {
-        let mut err = String::new();
-        if let Some(mut se) = child.stderr.take() {
-            let _ = se.read_to_string(&mut err);
-        }
-        let err = err.trim();
-        return Err(format!(
-            "ffmpeg could not decode '{}'{}",
-            args.input.display(),
-            if err.is_empty() {
-                String::new()
-            } else {
-                format!(": {err}")
-            }
-        ));
-    }
-    Ok(bytes
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        .collect())
-}
-
 /// Spoken language identification with tinylid among the languages that have a `<code>.tzf` model (or the explicit
 /// `--langs` list). Returns the chosen language code and its probability among the candidates.
 fn detect_language(
@@ -535,10 +480,6 @@ fn detect_language(
         ));
     }
 
-    let pcm = decode_pcm_all(args)?;
-    if pcm.is_empty() {
-        return Err("no audio could be decoded from the input".into());
-    }
     let vad_bytes = fs::read(vad_path)
         .map_err(|e| format!("cannot read VAD model {}: {e}", vad_path.display()))?;
     let mut lid = tinyasr::lid::Model::from_file(&lid_path)
@@ -547,9 +488,10 @@ fn detect_language(
         .map_err(|e| format!("failed to initialise VAD for tinylid: {e}"))?;
     lid.set_threads(args.threads);
     let refs: Vec<&str> = candidates.iter().map(|s| s.as_str()).collect();
-    lid.detect(&pcm, &refs).ok_or_else(|| {
-        "could not detect the spoken language (no speech found in the audio?)".to_string()
-    })
+    lid.detect_speech(&decoder::speech(args, &lid)?, &refs)
+        .ok_or_else(|| {
+            "could not detect the spoken language (no speech found in the audio?)".to_string()
+        })
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -583,73 +525,57 @@ fn recognize(
     // observed to drop such continuations). Memory stays bounded on long recordings.
     const CHUNK: usize = 640;
     let progress = args.progress && std::io::stderr().is_terminal();
-    let mut child = spawn_ffmpeg(&args.input)?;
-    let mut stdout = child.stdout.take().expect("piped ffmpeg stdout");
     let mut buf = vec![0u8; 1 << 16];
     let mut carry: Vec<u8> = Vec::new();
     let mut pending: Vec<f32> = Vec::new();
     let mut words: Vec<Word> = Vec::new();
     let mut last_progress = 0.0f32;
 
-    loop {
-        let n = stdout
-            .read(&mut buf)
-            .map_err(|e| format!("reading ffmpeg output failed: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        carry.extend_from_slice(&buf[..n]);
-        let full = carry.len() / 4 * 4;
-        pending.extend(
-            carry[..full]
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
-        );
-        carry.drain(..full);
-
-        while pending.len() >= CHUNK {
-            let block: Vec<f32> = pending.drain(..CHUNK).collect();
-            tr.push(&block);
-            while let Some(piece) = tr.next() {
-                words.extend(piece);
+    decoder::read(args, |stdout| {
+        loop {
+            let n = stdout
+                .read(&mut buf)
+                .map_err(|e| format!("reading ffmpeg output failed: {e}"))?;
+            if n == 0 {
+                break;
             }
-            if progress {
-                let pos = tr.position();
-                if pos - last_progress >= 1.0 {
-                    last_progress = pos;
-                    eprint!("\r  decoding… {pos:.0}s");
-                    let _ = std::io::stderr().flush();
+            carry.extend_from_slice(&buf[..n]);
+            let full = carry.len() / 4 * 4;
+            pending.extend(
+                carry[..full]
+                    .chunks_exact(4)
+                    .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+            );
+            carry.drain(..full);
+
+            while pending.len() >= CHUNK {
+                let block: Vec<f32> = pending.drain(..CHUNK).collect();
+                tr.push(&block);
+                while let Some(piece) = tr.next() {
+                    words.extend(piece);
+                }
+                if progress {
+                    let pos = tr.position();
+                    if pos - last_progress >= 1.0 {
+                        last_progress = pos;
+                        eprint!("\r  decoding… {pos:.0}s");
+                        let _ = std::io::stderr().flush();
+                    }
                 }
             }
         }
-    }
-    if !pending.is_empty() {
-        tr.push(&pending);
-        while let Some(piece) = tr.next() {
-            words.extend(piece);
-        }
-    }
-
-    let status = child
-        .wait()
-        .map_err(|e| format!("waiting for ffmpeg failed: {e}"))?;
-    if !status.success() {
-        let mut err = String::new();
-        if let Some(mut se) = child.stderr.take() {
-            let _ = se.read_to_string(&mut err);
-        }
-        let err = err.trim();
-        return Err(format!(
-            "ffmpeg could not decode '{}'{}",
-            args.input.display(),
-            if err.is_empty() {
-                String::new()
-            } else {
-                format!(": {err}")
+        if !pending.is_empty() {
+            tr.push(&pending);
+            while let Some(piece) = tr.next() {
+                words.extend(piece);
             }
-        ));
-    }
+        }
 
+        if !carry.is_empty() {
+            return Err("truncated PCM sample".into());
+        }
+        Ok(false)
+    })?;
     tr.finish();
     while let Some(piece) = tr.next() {
         words.extend(piece);
